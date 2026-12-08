@@ -1,0 +1,6 @@
+{
+  "name": "wdtask",
+  "description": "Native Todoist-style task management app with WebDAV synchronization, todo.txt standard, and productivity tracking",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

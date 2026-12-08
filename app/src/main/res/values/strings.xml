@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">wdtask</string>
+    <string name="notif_action_complete">Completar tarea</string>
+    <string name="notif_action_close">Cerrar notificación</string>
+    <string name="notif_action_reschedule">Reprogramar recordatorio</string>
+    <string name="notif_action_open">Abrir tarea</string>
+    <string name="notif_action_flag">Cambiar prioridad</string>
+</resources>

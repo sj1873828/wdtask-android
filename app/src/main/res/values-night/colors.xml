@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="reminder_card_bg">#FF262628</color>
+    <color name="reminder_pill_bg">#FF3A3A3C</color>
+    <color name="reminder_red">#FFE44232</color>
+    <color name="reminder_text_primary">#FFF2F2F7</color>
+    <color name="reminder_text_secondary">#FFAEAEB2</color>
+    <color name="reminder_close_bg">#FF545458</color>
+    <color name="reminder_icon_tint">#FFF2F2F7</color>
+    <color name="reminder_dotted_stroke">#FF8E8E93</color>
+</resources>

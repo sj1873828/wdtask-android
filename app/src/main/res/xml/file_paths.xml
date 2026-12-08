@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path
+        name="audio"
+        path="audio/" />
+    <files-path
+        name="audios"
+        path="audios/" />
+    <files-path
+        name="imagen"
+        path="imagen/" />
+    <cache-path
+        name="shared_audios"
+        path="shared_audios/" />
+</paths>
