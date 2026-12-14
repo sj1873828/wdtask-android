@@ -46,15 +46,23 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Notes
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.outlined.CleaningServices
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -76,6 +84,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -112,11 +121,15 @@ import com.example.data.model.TaskItem
 import com.example.data.model.TodoTxtParser
 import com.example.data.repository.TaskRepositoryImpl
 import com.example.image.TaskImageStorage
+import com.example.ui.markdown.LocalMarkdownWorkspaceHost
+import com.example.ui.markdown.MarkdownViewerScreen
+import com.example.ui.markdown.OrphanMarkdownCleanupDialog
 import com.example.ui.theme.PriorityA
 import com.example.ui.theme.PriorityB
 import com.example.ui.theme.PriorityC
 import com.example.ui.theme.getTagColor
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -129,11 +142,12 @@ class TaskComposerOverlayHost {
 
 val LocalTaskComposerOverlayHost = staticCompositionLocalOf<TaskComposerOverlayHost?> { null }
 
-internal enum class ComposerPanel {
+enum class ComposerPanel {
     NONE,
     PRIORITY,
     TAGS,
-    SCHEDULE
+    SCHEDULE,
+    MARKDOWN
 }
 
 internal data class TokenQuery(
@@ -223,6 +237,11 @@ internal object TaskComposerLogic {
             .replace(Regex("""due:\d{4}-\d{2}-\d{2}"""), "")
             .replace(Regex("""\s{2,}"""), " ")
             .trim()
+        syncedText = syncedText
+            .replace(Regex("""\+id_[^\s]+"""), "")
+            .replace(Regex("""due:\d{4}-\d{2}-\d{2}"""), "")
+            .replace(Regex("""\s{2,}"""), " ")
+            .trim()
         if (trimmedDue != null) {
             syncedText = "$syncedText due:$trimmedDue".trim()
         }
@@ -243,6 +262,13 @@ fun TaskBottomComposerSheet(
     taskToEdit: TaskItem? = null,
     initialDueDate: String? = null,
     initialPriority: String? = null,
+    headerLabel: String? = null,
+    subtaskParentLabel: String? = null,
+    isSubtaskMode: Boolean = false,
+    initialPanel: ComposerPanel = ComposerPanel.NONE,
+    initialDetailsExpanded: Boolean = false,
+    initialTriggerVoice: Boolean = false,
+    initialTriggerImage: Boolean = false,
     availableProjects: List<String> = emptyList(),
     availableContexts: List<String> = emptyList(),
     availableMarkdownFiles: List<String> = emptyList(),
@@ -259,6 +285,13 @@ fun TaskBottomComposerSheet(
                 taskToEdit = taskToEdit,
                 initialDueDate = initialDueDate,
                 initialPriority = initialPriority,
+                headerLabel = headerLabel,
+                subtaskParentLabel = subtaskParentLabel,
+                isSubtaskMode = isSubtaskMode,
+                initialPanel = initialPanel,
+                initialDetailsExpanded = initialDetailsExpanded,
+                initialTriggerVoice = initialTriggerVoice,
+                initialTriggerImage = initialTriggerImage,
                 availableProjects = availableProjects,
                 availableContexts = availableContexts,
                 availableMarkdownFiles = availableMarkdownFiles,
@@ -295,6 +328,13 @@ fun TaskBottomComposerSheet(
                 taskToEdit = taskToEdit,
                 initialDueDate = initialDueDate,
                 initialPriority = initialPriority,
+                headerLabel = headerLabel,
+                subtaskParentLabel = subtaskParentLabel,
+                isSubtaskMode = isSubtaskMode,
+                initialPanel = initialPanel,
+                initialDetailsExpanded = initialDetailsExpanded,
+                initialTriggerVoice = initialTriggerVoice,
+                initialTriggerImage = initialTriggerImage,
                 availableProjects = availableProjects,
                 availableContexts = availableContexts,
                 availableMarkdownFiles = availableMarkdownFiles,
@@ -318,6 +358,13 @@ private fun TaskBottomComposerSheetBody(
     taskToEdit: TaskItem?,
     initialDueDate: String?,
     initialPriority: String?,
+    headerLabel: String?,
+    subtaskParentLabel: String?,
+    isSubtaskMode: Boolean,
+    initialPanel: ComposerPanel,
+    initialDetailsExpanded: Boolean,
+    initialTriggerVoice: Boolean,
+    initialTriggerImage: Boolean,
     availableProjects: List<String>,
     availableContexts: List<String>,
     availableMarkdownFiles: List<String>,
@@ -349,11 +396,19 @@ private fun TaskBottomComposerSheetBody(
 
     var textState by remember(taskToEdit?.id) {
         val initText = taskToEdit?.text ?: ""
-        mutableStateOf(TextFieldValue(text = initText, selection = TextRange(initText.length)))
+        val cleanInitText = initText
+            .replace(Regex("""\+id_[^\s]+"""), "")
+            .replace(Regex("""\s{2,}"""), " ")
+            .trim()
+        mutableStateOf(TextFieldValue(text = cleanInitText, selection = TextRange(cleanInitText.length)))
     }
     var detailsText by remember(taskToEdit?.id) { mutableStateOf("") }
-    var detailsExpanded by remember(taskToEdit?.id) { mutableStateOf(false) }
-    var activePanel by remember(taskToEdit?.id) { mutableStateOf(ComposerPanel.NONE) }
+    var detailsExpanded by remember(taskToEdit?.id, initialDetailsExpanded) {
+        mutableStateOf(initialDetailsExpanded)
+    }
+    var activePanel by remember(taskToEdit?.id, initialPanel) {
+        mutableStateOf(initialPanel)
+    }
 
     var selectedPriority by remember(taskToEdit?.id) {
         mutableStateOf(taskToEdit?.priority ?: initialPriority)
@@ -371,16 +426,37 @@ private fun TaskBottomComposerSheetBody(
         mutableStateOf(taskToEdit?.endTime ?: "")
     }
 
+    val scope = rememberCoroutineScope()
+    val workspaceController = LocalMarkdownWorkspaceHost.current?.controller
+
     var showMaterialDatePicker by remember { mutableStateOf(false) }
     var showVoiceRecorderDialog by remember { mutableStateOf(false) }
     var showImageAttachDialog by remember { mutableStateOf(false) }
+    var showNewMarkdownDialog by remember { mutableStateOf(false) }
+    var markdownFileToDelete by remember { mutableStateOf<String?>(null) }
+    var showOrphanCleanupDialog by remember { mutableStateOf(false) }
+    var markdownFileToEditInComposer by remember { mutableStateOf<String?>(null) }
 
     val focusRequester = remember { FocusRequester() }
     val detailsFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    BackHandler(enabled = !showMaterialDatePicker && !showVoiceRecorderDialog && !showImageAttachDialog) {
+    BackHandler(
+        enabled = !showMaterialDatePicker &&
+            !showVoiceRecorderDialog &&
+            !showImageAttachDialog &&
+            !showNewMarkdownDialog &&
+            markdownFileToDelete == null &&
+            !showOrphanCleanupDialog &&
+            markdownFileToEditInComposer == null
+    ) {
         onDismiss()
+    }
+
+    LaunchedEffect(initialPanel) {
+        if (initialPanel == ComposerPanel.MARKDOWN) {
+            workspaceController?.onRefreshMarkdownFiles?.invoke()
+        }
     }
 
     val audioPermissionLauncher = rememberLauncherForActivityResult(
@@ -397,10 +473,24 @@ private fun TaskBottomComposerSheetBody(
         }
     }
 
-    LaunchedEffect(Unit) {
-        delay(60L)
-        runCatching { focusRequester.requestFocus() }
-        keyboardController?.show()
+    LaunchedEffect(initialTriggerVoice, initialTriggerImage) {
+        if (initialTriggerVoice) {
+            val hasPermission = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasPermission) {
+                showVoiceRecorderDialog = true
+            } else {
+                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        } else if (initialTriggerImage) {
+            showImageAttachDialog = true
+        } else {
+            delay(60L)
+            runCatching { focusRequester.requestFocus() }
+            keyboardController?.show()
+        }
     }
 
     LaunchedEffect(detailsExpanded) {
@@ -499,8 +589,8 @@ private fun TaskBottomComposerSheetBody(
                 .testTag("task_bottom_composer_sheet")
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                    // Optional compact top indicator/delete header when editing
-                    if (isEditMode) {
+                    // Optional compact top indicator/delete header when editing or adding a subtask
+                    if (isEditMode || !headerLabel.isNullOrBlank()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -509,12 +599,15 @@ private fun TaskBottomComposerSheetBody(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "Editar tarea",
+                                text = headerLabel ?: "Editar tarea",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = accentBlue
+                                color = accentBlue,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
-                            if (onDeleteEditedTask != null) {
+                            if (isEditMode && onDeleteEditedTask != null) {
                                 IconButton(
                                     onClick = {
                                         onDeleteEditedTask()
@@ -567,7 +660,12 @@ private fun TaskBottomComposerSheetBody(
                         ) {
                             if (textState.text.isEmpty()) {
                                 Text(
-                                    text = if (isEditMode) "Escribe o edita la tarea…" else "Nueva tarea",
+                                    text = when {
+                                        isEditMode -> "Escribe o edita la tarea…"
+                                        isSubtaskMode && !subtaskParentLabel.isNullOrBlank() -> "Subtarea de $subtaskParentLabel"
+                                        isSubtaskMode -> "Nueva subtarea"
+                                        else -> "Nueva tarea"
+                                    },
                                     color = secondaryTextColor,
                                     fontSize = 17.sp,
                                     lineHeight = 24.sp
@@ -596,24 +694,26 @@ private fun TaskBottomComposerSheetBody(
                             )
                         }
 
-                        // "Añadir detalles" row directly below input
+                        // "Añadir detalles" section appears when clicking the first toolbar icon (≡) or when detailsText is non-empty
                         if (!detailsExpanded) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { detailsExpanded = true }
-                                    .padding(vertical = 4.dp)
-                                    .testTag("composer_add_details_row"),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = if (detailsText.isBlank()) "Añadir detalles" else detailsText,
-                                    color = if (detailsText.isBlank()) secondaryTextColor else primaryTextColor,
-                                    fontSize = 14.5.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                            if (detailsText.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { detailsExpanded = true }
+                                        .padding(vertical = 4.dp)
+                                        .testTag("composer_add_details_row"),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = detailsText,
+                                        color = primaryTextColor,
+                                        fontSize = 14.5.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         } else {
                             Column(
@@ -630,7 +730,7 @@ private fun TaskBottomComposerSheetBody(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "Detalles y adjuntos",
+                                        text = "Añadir detalles",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         color = secondaryTextColor
@@ -680,15 +780,6 @@ private fun TaskBottomComposerSheetBody(
                                             .testTag("composer_details_input")
                                     )
                                 }
-
-                                AttachMarkdownSection(
-                                    currentText = textState.text,
-                                    availableMarkdownFiles = availableMarkdownFiles,
-                                    onUpdateText = { updated ->
-                                        textState = TextFieldValue(updated, TextRange(updated.length))
-                                    },
-                                    onCreateMarkdownFile = onCreateMarkdownFile
-                                )
 
                                 if (isEditMode) {
                                     OutlinedTextField(
@@ -768,10 +859,10 @@ private fun TaskBottomComposerSheetBody(
 
                                 attachedMdFiles.forEach { md ->
                                     ComposerMetadataChip(
-                                        label = md,
+                                        label = "📄 $md",
                                         bgColor = chipBg,
-                                        textColor = primaryTextColor,
-                                        onClick = { detailsExpanded = true },
+                                        textColor = accentBlue,
+                                        onClick = { markdownFileToEditInComposer = md },
                                         onClear = {
                                             val updated = textState.text
                                                 .replace("[$md]", "")
@@ -1088,6 +1179,164 @@ private fun TaskBottomComposerSheetBody(
                                         }
                                     }
 
+                                    ComposerPanel.MARKDOWN -> {
+                                        val mergedMarkdownFiles = remember(availableMarkdownFiles, attachedMdFiles) {
+                                            (availableMarkdownFiles + attachedMdFiles).distinct().sorted()
+                                        }
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "Notas Markdown (.md)",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = secondaryTextColor
+                                                )
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    if (workspaceController != null) {
+                                                        OutlinedButton(
+                                                            onClick = { showOrphanCleanupDialog = true },
+                                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                            modifier = Modifier
+                                                                .height(32.dp)
+                                                                .testTag("composer_cleanup_orphan_md_button")
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Outlined.CleaningServices,
+                                                                contentDescription = null,
+                                                                tint = accentBlue,
+                                                                modifier = Modifier.size(14.dp)
+                                                            )
+                                                            Spacer(modifier = Modifier.width(4.dp))
+                                                            Text("Limpiar huérfanos", fontSize = 11.sp, color = accentBlue)
+                                                        }
+                                                    }
+                                                    OutlinedButton(
+                                                        onClick = { showNewMarkdownDialog = true },
+                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                        modifier = Modifier
+                                                            .height(32.dp)
+                                                            .testTag("composer_new_md_button")
+                                                    ) {
+                                                        Text("+ Nuevo .md", fontSize = 11.sp, color = accentBlue)
+                                                    }
+                                                }
+                                            }
+
+                                            if (mergedMarkdownFiles.isEmpty()) {
+                                                Text(
+                                                    text = "No hay archivos .md todavía. Pulsa '+ Nuevo .md' para crear uno y adjuntarlo.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = secondaryTextColor
+                                                )
+                                            } else {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(max = 190.dp)
+                                                        .verticalScroll(rememberScrollState()),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    mergedMarkdownFiles.forEach { md ->
+                                                        val token = "[$md]"
+                                                        val isAttached = textState.text.contains(token, ignoreCase = true)
+                                                        Surface(
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            color = if (isAttached) accentBlue.copy(alpha = 0.12f) else chipBg,
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .border(
+                                                                    width = if (isAttached) 1.dp else 0.5.dp,
+                                                                    color = if (isAttached) accentBlue.copy(alpha = 0.55f) else dividerColor,
+                                                                    shape = RoundedCornerShape(10.dp)
+                                                                )
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                                                                verticalAlignment = Alignment.CenterVertically
+                                                            ) {
+                                                                Checkbox(
+                                                                    checked = isAttached,
+                                                                    onCheckedChange = { checked ->
+                                                                        val updated = if (checked) {
+                                                                            TaskComposerLogic.appendToken(textState.text, token)
+                                                                        } else {
+                                                                            textState.text
+                                                                                .replace(Regex("""\[${Regex.escape(md)}\]""", RegexOption.IGNORE_CASE), "")
+                                                                                .replace(Regex("""\s{2,}"""), " ")
+                                                                                .trim()
+                                                                        }
+                                                                        textState = TextFieldValue(updated, TextRange(updated.length))
+                                                                    }
+                                                                )
+                                                                Row(
+                                                                    modifier = Modifier
+                                                                        .weight(1f)
+                                                                        .clip(RoundedCornerShape(6.dp))
+                                                                        .clickable { markdownFileToEditInComposer = md }
+                                                                        .padding(horizontal = 4.dp, vertical = 8.dp),
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                                ) {
+                                                                    Icon(
+                                                                        imageVector = Icons.Outlined.Description,
+                                                                        contentDescription = null,
+                                                                        tint = accentBlue,
+                                                                        modifier = Modifier.size(16.dp)
+                                                                    )
+                                                                    Text(
+                                                                        text = md,
+                                                                        style = MaterialTheme.typography.bodySmall.copy(
+                                                                            fontWeight = if (isAttached) FontWeight.SemiBold else FontWeight.Medium
+                                                                        ),
+                                                                        color = primaryTextColor,
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis
+                                                                    )
+                                                                }
+                                                                IconButton(
+                                                                    onClick = { markdownFileToEditInComposer = md },
+                                                                    modifier = Modifier.size(36.dp)
+                                                                ) {
+                                                                    Icon(
+                                                                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                                                        contentDescription = "Abrir editor de $md",
+                                                                        tint = accentBlue,
+                                                                        modifier = Modifier.size(17.dp)
+                                                                    )
+                                                                }
+                                                                if (workspaceController != null) {
+                                                                    IconButton(
+                                                                        onClick = { markdownFileToDelete = md },
+                                                                        modifier = Modifier.size(36.dp)
+                                                                    ) {
+                                                                        Icon(
+                                                                            imageVector = Icons.Outlined.Delete,
+                                                                            contentDescription = "Eliminar $md",
+                                                                            tint = MaterialTheme.colorScheme.error,
+                                                                            modifier = Modifier.size(17.dp)
+                                                                        )
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
                                     ComposerPanel.NONE -> Unit
                                 }
                             }
@@ -1128,26 +1377,26 @@ private fun TaskBottomComposerSheetBody(
                     HorizontalDivider(color = dividerColor.copy(alpha = 0.65f))
 
                     // Bottom action bar docked directly above the Android keyboard:
-                    // [≡ Detalles] [⚑ Prioridad] [+/@ Etiquetas] [🕒 Calendario] [🎙 Micro] [🖼 Imagen] ... [Guardar]
+                    // [≡ Detalles] [⚑ Prioridad] [+/@ Etiquetas] [🕒 Calendario] [📄 Markdown] [🎙 Micro] [🖼 Imagen] ... [Guardar]
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 6.dp, end = 10.dp, top = 2.dp, bottom = 4.dp),
+                            .padding(start = 4.dp, end = 6.dp, top = 2.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         // 1. Details icon (≡)
                         IconButton(
                             onClick = { detailsExpanded = !detailsExpanded },
                             modifier = Modifier
-                                .defaultMinSize(minWidth = 42.dp, minHeight = 48.dp)
-                                .size(width = 42.dp, height = 48.dp)
+                                .defaultMinSize(minWidth = 38.dp, minHeight = 48.dp)
+                                .size(width = 38.dp, height = 48.dp)
                                 .testTag("composer_details_button")
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Notes,
                                 contentDescription = "Añadir detalles",
                                 tint = if (detailsExpanded || detailsText.isNotBlank()) accentBlue else secondaryTextColor,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(21.dp)
                             )
                         }
 
@@ -1163,15 +1412,15 @@ private fun TaskBottomComposerSheetBody(
                                 activePanel = if (activePanel == ComposerPanel.PRIORITY) ComposerPanel.NONE else ComposerPanel.PRIORITY
                             },
                             modifier = Modifier
-                                .defaultMinSize(minWidth = 42.dp, minHeight = 48.dp)
-                                .size(width = 42.dp, height = 48.dp)
+                                .defaultMinSize(minWidth = 38.dp, minHeight = 48.dp)
+                                .size(width = 38.dp, height = 48.dp)
                                 .testTag("composer_priority_button")
                         ) {
                             Icon(
                                 imageVector = if (selectedPriority != null) Icons.Filled.Flag else Icons.Outlined.Flag,
                                 contentDescription = "Prioridad",
                                 tint = priorityIconTint,
-                                modifier = Modifier.size(21.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
 
@@ -1179,8 +1428,8 @@ private fun TaskBottomComposerSheetBody(
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .defaultMinSize(minWidth = 42.dp, minHeight = 48.dp)
-                                .size(width = 42.dp, height = 48.dp)
+                                .defaultMinSize(minWidth = 38.dp, minHeight = 48.dp)
+                                .size(width = 38.dp, height = 48.dp)
                                 .clip(CircleShape)
                                 .clickable {
                                     activePanel = if (activePanel == ComposerPanel.TAGS) ComposerPanel.NONE else ComposerPanel.TAGS
@@ -1191,7 +1440,7 @@ private fun TaskBottomComposerSheetBody(
                             Text(
                                 text = "+/@",
                                 color = if (activePanel == ComposerPanel.TAGS) accentBlue else secondaryTextColor,
-                                fontSize = 14.sp,
+                                fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace,
                                 maxLines = 1
@@ -1205,19 +1454,41 @@ private fun TaskBottomComposerSheetBody(
                                 activePanel = if (activePanel == ComposerPanel.SCHEDULE) ComposerPanel.NONE else ComposerPanel.SCHEDULE
                             },
                             modifier = Modifier
-                                .defaultMinSize(minWidth = 42.dp, minHeight = 48.dp)
-                                .size(width = 42.dp, height = 48.dp)
+                                .defaultMinSize(minWidth = 38.dp, minHeight = 48.dp)
+                                .size(width = 38.dp, height = 48.dp)
                                 .testTag("composer_schedule_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Schedule,
                                 contentDescription = "Calendario y horario",
                                 tint = if (activePanel == ComposerPanel.SCHEDULE || hasSchedule) accentBlue else secondaryTextColor,
-                                modifier = Modifier.size(21.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
 
-                        // 5. Microphone icon (🎙) - further to the right
+                        // 5. Markdown icon (📄) - explicitly to the right of Date icon
+                        IconButton(
+                            onClick = {
+                                val next = if (activePanel == ComposerPanel.MARKDOWN) ComposerPanel.NONE else ComposerPanel.MARKDOWN
+                                activePanel = next
+                                if (next == ComposerPanel.MARKDOWN) {
+                                    workspaceController?.onRefreshMarkdownFiles?.invoke()
+                                }
+                            },
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 38.dp, minHeight = 48.dp)
+                                .size(width = 38.dp, height = 48.dp)
+                                .testTag("composer_markdown_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Description,
+                                contentDescription = "Adjuntar nota Markdown (.md)",
+                                tint = if (activePanel == ComposerPanel.MARKDOWN || attachedMdFiles.isNotEmpty()) accentBlue else secondaryTextColor,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        // 6. Microphone icon (🎙) - further to the right
                         IconButton(
                             onClick = {
                                 val hasPermission = ContextCompat.checkSelfPermission(
@@ -1231,41 +1502,41 @@ private fun TaskBottomComposerSheetBody(
                                 }
                             },
                             modifier = Modifier
-                                .defaultMinSize(minWidth = 42.dp, minHeight = 48.dp)
-                                .size(width = 42.dp, height = 48.dp)
+                                .defaultMinSize(minWidth = 38.dp, minHeight = 48.dp)
+                                .size(width = 38.dp, height = 48.dp)
                                 .testTag("composer_mic_button")
                         ) {
                             Icon(
                                 imageVector = if (attachedAudioRef != null) Icons.Filled.Mic else Icons.Outlined.Mic,
                                 contentDescription = "Grabar nota de voz",
                                 tint = if (attachedAudioRef != null) accentBlue else secondaryTextColor,
-                                modifier = Modifier.size(21.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
 
-                        // 6. Image icon (🖼) - furthest right of the icon group
+                        // 7. Image icon (🖼) - furthest right of the icon group
                         IconButton(
                             onClick = { showImageAttachDialog = true },
                             modifier = Modifier
-                                .defaultMinSize(minWidth = 42.dp, minHeight = 48.dp)
-                                .size(width = 42.dp, height = 48.dp)
+                                .defaultMinSize(minWidth = 38.dp, minHeight = 48.dp)
+                                .size(width = 38.dp, height = 48.dp)
                                 .testTag("composer_image_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Image,
                                 contentDescription = "Adjuntar o pegar imagen",
                                 tint = if (attachedImageRefs.isNotEmpty()) accentBlue else secondaryTextColor,
-                                modifier = Modifier.size(21.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
 
                         Spacer(modifier = Modifier.weight(1f))
 
-                        // 7. Guardar button on far right
+                        // 8. Guardar button on far right
                         TextButton(
                             enabled = canSave,
                             onClick = saveTaskAndClose,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 48.dp)
                                 .testTag("composer_save_button")
@@ -1326,7 +1597,7 @@ private fun TaskBottomComposerSheetBody(
 
     if (showVoiceRecorderDialog) {
         VoiceTaskRecorderDialog(
-            isSubtaskMode = taskToEdit?.isSubtask == true,
+            isSubtaskMode = isSubtaskMode || taskToEdit?.isSubtask == true,
             initialNote = textState.text.trim(),
             onDismiss = { showVoiceRecorderDialog = false },
             onSaveAudioTask = { recordedTitle, audioPath ->
@@ -1344,7 +1615,7 @@ private fun TaskBottomComposerSheetBody(
 
     if (showImageAttachDialog) {
         TaskImageAttachmentDialog(
-            isSubtaskMode = taskToEdit?.isSubtask == true,
+            isSubtaskMode = isSubtaskMode || taskToEdit?.isSubtask == true,
             initialNote = textState.text.trim(),
             onDismiss = { showImageAttachDialog = false },
             onSaveImageTask = { imageTitle, imagePath ->
@@ -1358,6 +1629,153 @@ private fun TaskBottomComposerSheetBody(
                 textState = TextFieldValue(nextText, TextRange(nextText.length))
             }
         )
+    }
+
+    if (showNewMarkdownDialog) {
+        var newMdNameInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showNewMarkdownDialog = false },
+            title = { Text("Nuevo archivo Markdown") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Se creará el archivo .md en tu servidor WebDAV y se adjuntará a esta tarea.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = secondaryTextColor
+                    )
+                    OutlinedTextField(
+                        value = newMdNameInput,
+                        onValueChange = { newMdNameInput = it },
+                        label = { Text("Nombre (ej. notas_proyecto)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        enabled = newMdNameInput.isNotBlank(),
+                        onClick = {
+                            val raw = newMdNameInput.trim()
+                            showNewMarkdownDialog = false
+                            onCreateMarkdownFile(raw) { created ->
+                                val next = TaskComposerLogic.appendToken(textState.text, "[$created]")
+                                textState = TextFieldValue(next, TextRange(next.length))
+                            }
+                        }
+                    ) {
+                        Text("Crear y adjuntar")
+                    }
+                    Button(
+                        enabled = newMdNameInput.isNotBlank(),
+                        onClick = {
+                            val raw = newMdNameInput.trim()
+                            showNewMarkdownDialog = false
+                            onCreateMarkdownFile(raw) { created ->
+                                val next = TaskComposerLogic.appendToken(textState.text, "[$created]")
+                                textState = TextFieldValue(next, TextRange(next.length))
+                                if (workspaceController != null) {
+                                    markdownFileToEditInComposer = created
+                                }
+                            }
+                        }
+                    ) {
+                        Text("Crear y abrir")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewMarkdownDialog = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    markdownFileToDelete?.let { targetMd ->
+        AlertDialog(
+            onDismissRequest = { markdownFileToDelete = null },
+            title = { Text("Eliminar archivo Markdown") },
+            text = {
+                Text("¿Seguro que deseas eliminar \"$targetMd\" del servidor WebDAV y desvincularlo de las tareas?")
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        markdownFileToDelete = null
+                        val controller = workspaceController
+                        if (controller != null) {
+                            scope.launch {
+                                val res = controller.onDeleteMarkdownFile(targetMd)
+                                if (res.isSuccess) {
+                                    val updated = textState.text
+                                        .replace(Regex("""\[${Regex.escape(targetMd)}\]""", RegexOption.IGNORE_CASE), "")
+                                        .replace(Regex("""\s{2,}"""), " ")
+                                        .trim()
+                                    textState = TextFieldValue(updated, TextRange(updated.length))
+                                    Toast.makeText(context, "Archivo $targetMd eliminado", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        res.exceptionOrNull()?.message ?: "Error al eliminar $targetMd",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        }
+                    }
+                ) {
+                    Text("Eliminar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { markdownFileToDelete = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    if (showOrphanCleanupDialog && workspaceController != null) {
+        OrphanMarkdownCleanupDialog(
+            onFindOrphans = { workspaceController.onFindOrphanMarkdownFiles() },
+            onDeleteOrphans = { orphans -> workspaceController.onDeleteOrphanMarkdownFiles(orphans) },
+            onDismiss = { showOrphanCleanupDialog = false }
+        )
+    }
+
+    markdownFileToEditInComposer?.let { targetMd ->
+        val controller = workspaceController
+        if (controller != null) {
+            Dialog(
+                onDismissRequest = { markdownFileToEditInComposer = null },
+                properties = DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    decorFitsSystemWindows = false
+                )
+            ) {
+                MarkdownViewerScreen(
+                    filename = targetMd,
+                    taskRepository = controller.taskRepository,
+                    onNavigateBack = { markdownFileToEditInComposer = null },
+                    onFileDeleted = { deleted ->
+                        val updated = textState.text
+                            .replace(Regex("""\[${Regex.escape(deleted)}\]""", RegexOption.IGNORE_CASE), "")
+                            .replace(Regex("""\s{2,}"""), " ")
+                            .trim()
+                        textState = TextFieldValue(updated, TextRange(updated.length))
+                        markdownFileToEditInComposer = null
+                    },
+                    onOpenLinkedTask = { linkedTask ->
+                        markdownFileToEditInComposer = null
+                        onDismiss()
+                        controller.onOpenTaskInList(linkedTask)
+                    }
+                )
+            }
+        }
     }
 }
 
@@ -1396,6 +1814,194 @@ private fun ComposerMetadataChip(
                     .size(14.dp)
                     .clickable(onClick = onClear)
             )
+        }
+    }
+}
+
+@Composable
+fun BottomSubtaskComposerBar(
+    onOpenComposer: (
+        panel: ComposerPanel,
+        detailsExpanded: Boolean,
+        triggerVoice: Boolean,
+        triggerImage: Boolean
+    ) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val sheetBg = if (isDarkTheme) Color(0xFF1F2229) else Color(0xFFFFFFFF)
+    val secondaryTextColor = if (isDarkTheme) Color(0xFF9AA0A6) else Color(0xFF5F6368)
+    val dividerColor = if (isDarkTheme) Color(0xFF333844) else Color(0xFFE2E6EE)
+
+    Surface(
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        color = sheetBg,
+        tonalElevation = if (isDarkTheme) 4.dp else 2.dp,
+        shadowElevation = 10.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("maximized_subtask_composer_bar")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenComposer(ComposerPanel.NONE, false, false, false) }
+                    .padding(top = 8.dp, bottom = 2.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(34.dp)
+                        .height(3.dp)
+                        .clip(CircleShape)
+                        .background(dividerColor)
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenComposer(ComposerPanel.NONE, false, false, false) }
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Nueva subtarea",
+                    color = secondaryTextColor,
+                    fontSize = 17.sp,
+                    lineHeight = 24.sp
+                )
+            }
+
+            HorizontalDivider(color = dividerColor.copy(alpha = 0.65f))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 4.dp, end = 6.dp, top = 2.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = { onOpenComposer(ComposerPanel.NONE, true, false, false) },
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 38.dp, minHeight = 48.dp)
+                        .size(width = 38.dp, height = 48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Notes,
+                        contentDescription = "Añadir detalles",
+                        tint = secondaryTextColor,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = { onOpenComposer(ComposerPanel.PRIORITY, false, false, false) },
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 38.dp, minHeight = 48.dp)
+                        .size(width = 38.dp, height = 48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Flag,
+                        contentDescription = "Prioridad",
+                        tint = secondaryTextColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 38.dp, minHeight = 48.dp)
+                        .size(width = 38.dp, height = 48.dp)
+                        .clip(CircleShape)
+                        .clickable { onOpenComposer(ComposerPanel.TAGS, false, false, false) }
+                        .semantics { contentDescription = "Proyectos y etiquetas (+ o @)" }
+                ) {
+                    Text(
+                        text = "+/@",
+                        color = secondaryTextColor,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1
+                    )
+                }
+
+                IconButton(
+                    onClick = { onOpenComposer(ComposerPanel.SCHEDULE, false, false, false) },
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 38.dp, minHeight = 48.dp)
+                        .size(width = 38.dp, height = 48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Schedule,
+                        contentDescription = "Calendario y horario",
+                        tint = secondaryTextColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = { onOpenComposer(ComposerPanel.MARKDOWN, false, false, false) },
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 38.dp, minHeight = 48.dp)
+                        .size(width = 38.dp, height = 48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Description,
+                        contentDescription = "Adjuntar nota Markdown (.md)",
+                        tint = secondaryTextColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = { onOpenComposer(ComposerPanel.NONE, false, true, false) },
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 38.dp, minHeight = 48.dp)
+                        .size(width = 38.dp, height = 48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Mic,
+                        contentDescription = "Grabar nota de voz",
+                        tint = secondaryTextColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = { onOpenComposer(ComposerPanel.NONE, false, false, true) },
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 38.dp, minHeight = 48.dp)
+                        .size(width = 38.dp, height = 48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Image,
+                        contentDescription = "Adjuntar o pegar imagen",
+                        tint = secondaryTextColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                TextButton(
+                    enabled = false,
+                    onClick = { onOpenComposer(ComposerPanel.NONE, false, false, false) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text(
+                        text = "Guardar",
+                        color = secondaryTextColor.copy(alpha = 0.45f),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
         }
     }
 }

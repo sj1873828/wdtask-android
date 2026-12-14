@@ -29,9 +29,11 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.TextSnippet
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.ForkRight
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import com.example.audio.VoiceAudioStorage
 import com.example.data.model.TaskItem
 import com.example.data.repository.TaskRepositoryImpl
+import com.example.stt.TranscriptionEngine
 import com.example.stt.TranscriptionProgress
 import com.example.ui.theme.PriorityA
 import com.example.ui.theme.PriorityB
@@ -140,6 +143,7 @@ fun buildAudioTaskEntries(tasks: List<TaskItem>): List<AudioTaskEntry> {
     return result
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AudioTaskListContent(
     entries: List<AudioTaskEntry>,
@@ -150,11 +154,25 @@ fun AudioTaskListContent(
     activeTranscriptions: Map<String, TranscriptionProgress> = emptyMap(),
     transcriptRevision: Int = 0,
     onTranscribeAudio: ((String) -> Unit)? = null,
+    onTranscribeUntranscribed: ((List<String>) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var isMergingAll by remember { mutableStateOf(false) }
+    var onlyUntranscribed by remember { mutableStateOf(false) }
+
+    val untranscribedEntries = remember(entries, transcriptRevision) {
+        entries.filter { entry ->
+            TranscriptionEngine.readExistingTranscript(context, entry.audioRef) == null
+        }
+    }
+    val untranscribedAudioRefs = remember(untranscribedEntries) {
+        untranscribedEntries.map { it.audioRef }.distinct()
+    }
+    val displayedEntries = remember(entries, untranscribedEntries, onlyUntranscribed) {
+        if (onlyUntranscribed) untranscribedEntries else entries
+    }
 
     if (entries.isEmpty()) {
         Box(
@@ -198,13 +216,64 @@ fun AudioTaskListContent(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        if (entries.size > 1) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp),
-                horizontalArrangement = Arrangement.End
-            ) {
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FilterChip(
+                selected = !onlyUntranscribed,
+                onClick = { onlyUntranscribed = false },
+                label = { Text("Todos (${entries.size})") }
+            )
+            FilterChip(
+                selected = onlyUntranscribed,
+                onClick = { onlyUntranscribed = true },
+                label = { Text("Sin transcripción (${untranscribedEntries.size})") },
+                modifier = Modifier.testTag("filter_untranscribed_audios_chip")
+            )
+            if (onTranscribeUntranscribed != null && untranscribedAudioRefs.isNotEmpty()) {
+                val anyBatchRunning = untranscribedAudioRefs.any { activeTranscriptions[it]?.isRunning == true }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(enabled = !anyBatchRunning) {
+                            onTranscribeUntranscribed(untranscribedAudioRefs)
+                        }
+                        .testTag("transcribe_untranscribed_audios_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (anyBatchRunning) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.TextSnippet,
+                                contentDescription = "Transcribir audios sin transcripción",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                        Text(
+                            text = "Transcribir pendientes (${untranscribedAudioRefs.size})",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    }
+                }
+            }
+            if (entries.size > 1) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.primaryContainer,
@@ -223,7 +292,7 @@ fun AudioTaskListContent(
                         .testTag("merge_share_all_audios_button")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -251,26 +320,46 @@ fun AudioTaskListContent(
             }
         }
 
-        LazyColumn(
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(bottom = 80.dp)
-        ) {
-            items(
-                items = entries,
-                key = { "${it.task.id}_${it.audioRef}" }
-            ) { entry ->
-                AudioTaskEntryCard(
-                    entry = entry,
-                    onToggleComplete = { onToggleComplete(entry.task) },
-                    onEditTask = { onEditTask(entry.task) },
-                    onDeleteTask = { onDeleteTask(entry.task) },
-                    onOpenParentTask = {
-                        entry.parentTask?.let(onOpenParentTask)
-                    },
-                    activeTranscriptionProgress = activeTranscriptions[entry.audioRef],
-                    transcriptRevision = transcriptRevision,
-                    onTranscribeAudio = onTranscribeAudio
+        if (displayedEntries.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Todos los audios ya tienen transcripción",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(bottom = 80.dp)
+            ) {
+                items(
+                    items = displayedEntries,
+                    key = { "${it.task.id}_${it.audioRef}" }
+                ) { entry ->
+                    AudioTaskEntryCard(
+                        entry = entry,
+                        onToggleComplete = { onToggleComplete(entry.task) },
+                        onEditTask = { onEditTask(entry.task) },
+                        onDeleteTask = { onDeleteTask(entry.task) },
+                        onOpenParentTask = {
+                            val target = if (entry.task.isSubtask) entry.parentTask else entry.task
+                            if (target != null) {
+                                onOpenParentTask(target)
+                            } else {
+                                onEditTask(entry.task)
+                            }
+                        },
+                        activeTranscriptionProgress = activeTranscriptions[entry.audioRef],
+                        transcriptRevision = transcriptRevision,
+                        onTranscribeAudio = onTranscribeAudio
+                    )
+                }
             }
         }
     }
@@ -306,7 +395,7 @@ private fun AudioTaskEntryCard(
             .padding(vertical = 4.dp)
             .clip(RoundedCornerShape(14.dp))
             .combinedClickable(
-                onClick = {},
+                onClick = onOpenParentTask,
                 onDoubleClick = onEditTask
             )
             .testTag("audio_entry_card_${task.id}")

@@ -3,9 +3,12 @@ package com.example
 import com.example.data.local.ExportableSettingsSnapshot
 import com.example.data.local.SettingsJsonCodec
 import com.example.data.model.FilterType
+import com.example.data.model.SortDirection
+import com.example.data.model.TagSortCriterion
 import com.example.data.model.TaskListProfile
 import com.example.data.model.TaskOrdering
 import com.example.data.model.TaskOrdering.sortedByPriorityAndManualOrder
+import com.example.data.model.TaskSearchAndSort
 import com.example.data.model.TaskTextFormatter
 import com.example.data.model.TodoTxtParser
 import com.example.data.model.WebDavConfig
@@ -24,6 +27,8 @@ import com.example.stt.TranscriptionEngine
 import com.example.ui.dashboard.buildTimelineWeekDays
 import com.example.ui.dashboard.pickDefaultHighlightedTaskId
 import com.example.ui.dashboard.sortTimelineTasks
+import com.example.ui.markdown.MarkdownFileCleaner
+import com.example.ui.markdown.MarkdownWikiLinkHelper
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import com.example.ui.tasks.TaskUiState
@@ -478,13 +483,13 @@ class ExampleUnitTest {
       id = 13L
     )!!
 
-    assertEquals("Revisar documentación guia.md Manual", TaskTextFormatter.toPlainText(parent))
+    assertEquals("Revisar documentación Manual", TaskTextFormatter.toPlainText(parent))
     assertEquals("Leer sección enlace", TaskTextFormatter.toPlainText(sub1))
     assertEquals("Nota de voz", TaskTextFormatter.toPlainText(sub2))
 
     val singleFormatted = TaskTextFormatter.formatTaskWithSubtasksPlainText(parent, listOf(parent, sub1, sub2, completedSub))
     assertEquals(
-      "Revisar documentación guia.md Manual\n- Leer sección enlace\n- Nota de voz\n- Ya terminada",
+      "Revisar documentación Manual\n- Leer sección enlace\n- Nota de voz\n- Ya terminada",
       singleFormatted
     )
 
@@ -494,7 +499,7 @@ class ExampleUnitTest {
     )
     // Pending list skips completed subtasks and avoids duplicating subtasks already emitted under parent
     assertEquals(
-      "Revisar documentación guia.md Manual\n- Leer sección enlace\n- Nota de voz",
+      "Revisar documentación Manual\n- Leer sección enlace\n- Nota de voz",
       listFormatted
     )
   }
@@ -1652,5 +1657,230 @@ class ExampleUnitTest {
     assertEquals("09:30", updated.startTime)
     assertEquals("10:15", updated.endTime)
     assertEquals("Revisar documento con equipo due:2026-12-10", updated.text)
+  }
+
+  @Test
+  fun testTodoTxtParser_customSubtaskWithPriorityAndScheduleRoundTrip() {
+    val rawLine = "(A) 2026-12-08 +id_ab12/Revisar notas @Trabajo due:2026-12-10 start:09:00 end:10:00"
+    val parsed = TodoTxtParser.parse(rawLine, id = 77L)
+    assertNotNull(parsed)
+    assertTrue(parsed!!.isSubtask)
+    assertEquals("+id_ab12", parsed.parentKey)
+    assertEquals("A", parsed.priority)
+    assertEquals("2026-12-08", parsed.creationDate)
+    assertEquals("2026-12-10", parsed.dueDate)
+    assertEquals("09:00", parsed.startTime)
+    assertEquals("10:00", parsed.endTime)
+    assertTrue(parsed.contexts.contains("Trabajo"))
+
+    val serialized = TodoTxtParser.stringify(parsed)
+    assertTrue(serialized.startsWith("(A) 2026-12-08 +id_ab12/"))
+    assertTrue(serialized.contains("due:2026-12-10"))
+    assertTrue(serialized.contains("start:09:00"))
+    assertTrue(serialized.contains("end:10:00"))
+
+    val reparsed = TodoTxtParser.parse(serialized, id = 77L)
+    assertNotNull(reparsed)
+    assertEquals(parsed.priority, reparsed!!.priority)
+    assertEquals(parsed.parentKey, reparsed.parentKey)
+    assertEquals(parsed.dueDate, reparsed.dueDate)
+    assertEquals(parsed.startTime, reparsed.startTime)
+    assertEquals(parsed.endTime, reparsed.endTime)
+  }
+
+  @Test
+  fun testMarkdownWikiLinkHelper_obsidianAutocompleteInsertAndResolveTasksAndSubtasks() {
+    val parent = TodoTxtParser.parse("(A) 2026-12-08 Planificar sprint +id_sp1 +Trabajo", id = 100L)!!
+    val sub = TodoTxtParser.parse("2026-12-08 +id_sp1/Definir endpoints API @Backend", id = 101L)!!
+    val doneTask = TodoTxtParser.parse("x 2026-12-08 2026-12-07 Cerrar presupuesto", id = 102L)!!
+    val allTasks = listOf(parent, sub, doneTask)
+
+    // Build entries & verify subtask resolves parent label
+    val entries = MarkdownWikiLinkHelper.buildTaskLinkEntries(allTasks)
+    assertEquals(3, entries.size)
+    val subEntry = entries.first { it.task.id == 101L }
+    assertTrue(subEntry.isSubtask)
+    assertEquals("Planificar sprint", subEntry.parentLabel)
+    assertEquals("Definir endpoints API", subEntry.label)
+
+    // Filter by parent name or subtask label
+    val filteredByParent = MarkdownWikiLinkHelper.filterTaskLinkEntries(entries, "sprint")
+    assertEquals(listOf(100L, 101L), filteredByParent.map { it.task.id })
+
+    // Live [[ query detection while typing
+    val typed = TextFieldValue("Ver detalles de [[endp", selection = TextRange("Ver detalles de [[endp".length))
+    val wikiQuery = MarkdownWikiLinkHelper.detectWikiLinkQuery(typed)
+    assertNotNull(wikiQuery)
+    assertEquals("endp", wikiQuery!!.query)
+    assertEquals(16, wikiQuery.bracketStartIndex)
+
+    // Closed ]] must not trigger autocomplete
+    val closed = TextFieldValue("Ver [[Planificar sprint]] listo", selection = TextRange("Ver [[Planificar sprint]] listo".length))
+    assertNull(MarkdownWikiLinkHelper.detectWikiLinkQuery(closed))
+
+    // Apply live autocomplete suggestion
+    val applied = MarkdownWikiLinkHelper.applyWikiLinkSuggestion(typed, wikiQuery, subEntry.label)
+    assertEquals("Ver detalles de [[Definir endpoints API]] ", applied.text)
+
+    // Insert link at cursor via toolbar button
+    val base = TextFieldValue("Notas:", selection = TextRange("Notas:".length))
+    val inserted = MarkdownWikiLinkHelper.insertWikiLinkAtCursor(base, MarkdownWikiLinkHelper.buildWikiLinkLabel(parent))
+    assertEquals("Notas: [[Planificar sprint]] ", inserted.text)
+
+    // Pipe alias parsing & task resolution
+    val (target, display) = MarkdownWikiLinkHelper.parseWikiLinkTargetAndDisplay("Definir endpoints API|Endpoints")
+    assertEquals("Definir endpoints API", target)
+    assertEquals("Endpoints", display)
+    assertEquals(101L, MarkdownWikiLinkHelper.findTaskForWikiLink(target, allTasks)?.id)
+    assertEquals(100L, MarkdownWikiLinkHelper.findTaskForWikiLink("Planificar sprint", allTasks)?.id)
+  }
+
+  @Test
+  fun testMarkdownFileCleaner_detectsOrphanMarkdownFilesAcrossTasksSubtasksAndCompleted() {
+    val activeParent = TodoTxtParser.parse("2026-12-08 Revisar arquitectura [Arquitectura.md] +id_ar1", id = 200L)!!
+    val activeSub = TodoTxtParser.parse("2026-12-08 +id_ar1/Notas reunión [reunion_api.md]", id = 201L)!!
+    val completedTask = TodoTxtParser.parse("x 2026-12-08 2026-12-01 Histórica [archivo_viejo.md]", id = 202L)!!
+    val allTasks = listOf(activeParent, activeSub, completedTask)
+
+    val remoteFiles = listOf(
+      "arquitectura.md",
+      "reunion_api.md",
+      "archivo_viejo.md",
+      "borrador_sin_tarea.md",
+      "nota_suelta.md"
+    )
+
+    val orphans = MarkdownFileCleaner.findOrphanMarkdownFiles(remoteFiles, allTasks)
+    assertEquals(listOf("borrador_sin_tarea.md", "nota_suelta.md"), orphans)
+  }
+
+  @Test
+  fun testTaskSearchAndSort_projectAndContextMetricsWithBidirectionalSorting() {
+    val alfa1 = TodoTxtParser.parse("(A) 2026-12-10 Lanzamiento web +id_alfa +Alfa @Oficina", id = 1L)!!
+    val alfa2 = TodoTxtParser.parse("2026-12-10 Revisar dominio +Alfa @Casa", id = 2L)!!
+    val alfaSub1 = TodoTxtParser.parse("2026-12-10 +id_alfa/Comprar servidor", id = 3L)!!
+    val alfaSubDone = TodoTxtParser.parse("x 2026-12-10 2026-12-10 +id_alfa/Configurar DNS", id = 4L)!!
+
+    val beta1 = TodoTxtParser.parse("(B) 2026-12-10 Planificar app +id_beta +Beta @Movil", id = 5L)!!
+    val betaSub1 = TodoTxtParser.parse("2026-12-10 +id_beta/Boceto pantalla 1", id = 6L)!!
+    val betaSub2 = TodoTxtParser.parse("2026-12-10 +id_beta/Boceto pantalla 2", id = 7L)!!
+    val betaSub3 = TodoTxtParser.parse("2026-12-10 +id_beta/Prototipo @Oficina", id = 8L)!!
+
+    val doneGamma = TodoTxtParser.parse("x 2026-12-10 2026-12-09 Tarea cerrada +Gamma @Casa", id = 9L)!!
+
+    val allTasks = listOf(alfa1, alfa2, alfaSub1, alfaSubDone, beta1, betaSub1, betaSub2, betaSub3, doneGamma)
+
+    val projects = TaskSearchAndSort.computeProjectMetrics(allTasks)
+    // Should exclude internal +id_ tags and completed-only +Gamma
+    assertEquals(listOf("Alfa", "Beta"), projects.map { it.name })
+    val alfaMetric = projects.first { it.name == "Alfa" }
+    val betaMetric = projects.first { it.name == "Beta" }
+    assertEquals(2, alfaMetric.pendingTaskCount)
+    assertEquals(1, alfaMetric.pendingSubtaskCount)
+    assertEquals(1, betaMetric.pendingTaskCount)
+    assertEquals(3, betaMetric.pendingSubtaskCount)
+
+    // Sort by pending tasks descending vs ascending
+    assertEquals(
+      listOf("Alfa", "Beta"),
+      TaskSearchAndSort.filterAndSortTagMetrics(projects, "", TagSortCriterion.PENDING_TASKS, SortDirection.DESCENDING).map { it.name }
+    )
+    assertEquals(
+      listOf("Beta", "Alfa"),
+      TaskSearchAndSort.filterAndSortTagMetrics(projects, "", TagSortCriterion.PENDING_TASKS, SortDirection.ASCENDING).map { it.name }
+    )
+
+    // Sort by pending subtasks descending vs ascending
+    assertEquals(
+      listOf("Beta", "Alfa"),
+      TaskSearchAndSort.filterAndSortTagMetrics(projects, "", TagSortCriterion.PENDING_SUBTASKS, SortDirection.DESCENDING).map { it.name }
+    )
+    assertEquals(
+      listOf("Alfa", "Beta"),
+      TaskSearchAndSort.filterAndSortTagMetrics(projects, "", TagSortCriterion.PENDING_SUBTASKS, SortDirection.ASCENDING).map { it.name }
+    )
+
+    // Sort by name descending vs ascending and filter with #/@ prefix
+    assertEquals(
+      listOf("Beta", "Alfa"),
+      TaskSearchAndSort.filterAndSortTagMetrics(projects, "", TagSortCriterion.NAME, SortDirection.DESCENDING).map { it.name }
+    )
+    assertEquals(
+      listOf("Beta"),
+      TaskSearchAndSort.filterAndSortTagMetrics(projects, "#bet", TagSortCriterion.NAME, SortDirection.ASCENDING).map { it.name }
+    )
+
+    val contexts = TaskSearchAndSort.computeContextMetrics(allTasks)
+    val oficina = contexts.first { it.name == "Oficina" }
+    val casa = contexts.first { it.name == "Casa" }
+    val movil = contexts.first { it.name == "Movil" }
+    assertEquals(1, oficina.pendingTaskCount)
+    assertEquals(2, oficina.pendingSubtaskCount) // alfaSub1 (inherited) + betaSub3 (direct @Oficina)
+    assertEquals(1, casa.pendingTaskCount)
+    assertEquals(0, casa.pendingSubtaskCount)
+    assertEquals(1, movil.pendingTaskCount)
+    assertEquals(3, movil.pendingSubtaskCount)
+
+    assertEquals(
+      listOf("Movil", "Oficina", "Casa"),
+      TaskSearchAndSort.filterAndSortTagMetrics(contexts, "", TagSortCriterion.PENDING_SUBTASKS, SortDirection.DESCENDING).map { it.name }
+    )
+  }
+
+  @Test
+  fun testTaskSearchAndSort_generalSearchBlocksAndSectionAndSubtaskFilters() {
+    val parentTrabajo = TodoTxtParser.parse("(A) 2026-12-10 Informe trimestral +id_tr1 +Trabajo @Oficina", id = 10L)!!
+    val subTrabajo1 = TodoTxtParser.parse("2026-12-10 +id_tr1/Exportar tabla de ventas", id = 11L)!!
+    val subTrabajo2 = TodoTxtParser.parse("2026-12-10 +id_tr1/Enviar borrador al gerente", id = 12L)!!
+    val taskCasa = TodoTxtParser.parse("2026-12-10 Comprar bombillas +Hogar @Casa", id = 13L)!!
+    val doneTrabajo = TodoTxtParser.parse("x 2026-12-10 2026-12-09 Cerrar trimestre +Trabajo @Oficina", id = 14L)!!
+
+    val allTasks = listOf(parentTrabajo, subTrabajo1, subTrabajo2, taskCasa, doneTrabajo)
+
+    // 1. General search with no query and no filters returns projects & contexts block, empty tasks block
+    val emptySearch = TaskSearchAndSort.executeGeneralSearch(
+      allTasks = allTasks,
+      query = "",
+      selectedProjects = emptySet(),
+      selectedContexts = emptySet()
+    )
+    assertEquals(listOf("Hogar", "Trabajo"), emptySearch.matchingProjects.map { it.name })
+    assertEquals(listOf("Casa", "Oficina"), emptySearch.matchingContexts.map { it.name })
+    assertTrue(emptySearch.matchingTasks.isEmpty())
+
+    // 2. General search filtered by project +Trabajo and context @Oficina includes inherited subtasks
+    val filteredByProjectAndContext = TaskSearchAndSort.executeGeneralSearch(
+      allTasks = allTasks,
+      query = "",
+      selectedProjects = setOf("Trabajo"),
+      selectedContexts = setOf("Oficina")
+    )
+    assertEquals(listOf(10L, 11L, 12L), filteredByProjectAndContext.matchingTasks.map { it.id })
+
+    // 3. General search combining project filter + text query
+    val narrowed = TaskSearchAndSort.executeGeneralSearch(
+      allTasks = allTasks,
+      query = "ventas",
+      selectedProjects = setOf("Trabajo"),
+      selectedContexts = emptySet()
+    )
+    assertEquals(listOf(11L), narrowed.matchingTasks.map { it.id })
+
+    // 4. Section search inside a Project matches parent task via its own text or subtask text
+    val sectionTasks = listOf(parentTrabajo)
+    assertEquals(
+      listOf(10L),
+      TaskSearchAndSort.filterTasksByQuery(sectionTasks, allTasks, "gerente", includeSubtasks = true).map { it.id }
+    )
+    assertTrue(
+      TaskSearchAndSort.filterTasksByQuery(sectionTasks, allTasks, "bombillas", includeSubtasks = true).isEmpty()
+    )
+
+    // 5. Subtask search inside opened parent filters only matching subtasks
+    val parentSubtasks = listOf(subTrabajo1, subTrabajo2)
+    assertEquals(
+      listOf(12L),
+      TaskSearchAndSort.filterTasksByQuery(parentSubtasks, allTasks, "borrador", includeSubtasks = false).map { it.id }
+    )
   }
 }

@@ -398,10 +398,19 @@ class TaskRepositoryImpl(
         }
     }
 
+    private fun resolveMarkdownDirUrl(serverUrl: String): String {
+        val todoUrl = WebDavClient.resolveTodoFileUrl(serverUrl)
+        return todoUrl.substringBeforeLast('/', "")
+            .takeIf { it.isNotBlank() }
+            ?.let { "$it/" }
+            ?: ""
+    }
+
     override suspend fun fetchMarkdownFiles(): Result<List<String>> = withContext(Dispatchers.IO) {
         try {
             val config = preferencesDataStore.configFlow.first()
-            val dirUrl = config.serverUrl.substringBeforeLast('/') + "/"
+            val dirUrl = resolveMarkdownDirUrl(config.serverUrl)
+            if (dirUrl.isEmpty()) return@withContext Result.success(emptyList())
             val result = webDavClient.propfind(dirUrl, config)
             if (result.isSuccess) {
                 val mdFiles = result.getOrThrow().filter { it.endsWith(".md", ignoreCase = true) }
@@ -417,7 +426,8 @@ class TaskRepositoryImpl(
     override suspend fun fetchMarkdownContent(filename: String): Result<String> = withContext(Dispatchers.IO) {
         try {
             val config = preferencesDataStore.configFlow.first()
-            val dirUrl = config.serverUrl.substringBeforeLast('/') + "/"
+            val dirUrl = resolveMarkdownDirUrl(config.serverUrl)
+            if (dirUrl.isEmpty()) return@withContext Result.failure(IllegalStateException("URL WebDAV no configurada"))
             val fileUrl = dirUrl + filename
             webDavClient.get(fileUrl, config)
         } catch (e: Exception) {
@@ -428,11 +438,29 @@ class TaskRepositoryImpl(
     override suspend fun saveMarkdownContent(filename: String, content: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val config = preferencesDataStore.configFlow.first()
-            val dirUrl = config.serverUrl.substringBeforeLast('/') + "/"
+            val dirUrl = resolveMarkdownDirUrl(config.serverUrl)
+            if (dirUrl.isEmpty()) return@withContext Result.failure(IllegalStateException("URL WebDAV no configurada"))
             val fileUrl = dirUrl + filename
             val result = webDavClient.put(fileUrl, content, config)
             if (result.isSuccess) Result.success(Unit) else Result.failure(result.exceptionOrNull() ?: Exception("Error"))
         } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun deleteMarkdownFile(filename: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val cleanName = filename.trim()
+            if (cleanName.isEmpty()) {
+                return@withContext Result.failure(IllegalArgumentException("Nombre de archivo vacío"))
+            }
+            val config = preferencesDataStore.configFlow.first()
+            val dirUrl = resolveMarkdownDirUrl(config.serverUrl)
+            if (dirUrl.isEmpty()) return@withContext Result.failure(IllegalStateException("URL WebDAV no configurada"))
+            val fileUrl = dirUrl + cleanName
+            webDavClient.delete(fileUrl, config).map { Unit }
+        } catch (e: Exception) {
+            DiagnosticLogger.logError("TaskRepository", "Error eliminando Markdown '$filename' en WebDAV", e)
             Result.failure(e)
         }
     }

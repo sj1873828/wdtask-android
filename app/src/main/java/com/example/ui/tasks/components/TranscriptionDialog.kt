@@ -65,6 +65,7 @@ import com.example.stt.TranscriptionPreferences
 @Composable
 fun TranscriptionDialog(
     audioRef: String,
+    batchAudioCount: Int = 1,
     localModels: List<SttModelInfo>,
     initialPreferences: TranscriptionPreferences,
     onOpenModelManager: () -> Unit,
@@ -99,7 +100,13 @@ fun TranscriptionDialog(
     val selectedModel = remember(selectedModelId, localModels) {
         localModels.find { it.id == selectedModelId && it.isDownloaded }
     }
-    val fileLabel = remember(audioRef) { audioRef.substringAfterLast('/') }
+    val fileLabel = remember(audioRef, batchAudioCount) {
+        if (batchAudioCount > 1) {
+            "$batchAudioCount audios sin transcripción"
+        } else {
+            audioRef.substringAfterLast('/')
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -113,7 +120,7 @@ fun TranscriptionDialog(
                 Spacer(modifier = Modifier.width(8.dp))
                 Column {
                     Text(
-                        text = "Transcribir audio",
+                        text = if (batchAudioCount > 1) "Transcribir audios sin transcripción" else "Transcribir audio",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )

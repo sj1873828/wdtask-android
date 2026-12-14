@@ -7,6 +7,7 @@ import com.example.data.model.FilterType
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskListProfile
 import com.example.data.model.TaskOrdering
+import com.example.data.model.TaskSearchAndSort
 import com.example.data.model.TodoTxtParser
 import com.example.data.repository.SettingsRepository
 import com.example.data.repository.TaskRepository
@@ -36,6 +37,7 @@ import com.example.stt.SttModelManager
 import com.example.stt.TranscriptionEngine
 import com.example.stt.TranscriptionEventBus
 import com.example.stt.TranscriptionPreferences
+import com.example.ui.markdown.MarkdownFileCleaner
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
@@ -251,7 +253,25 @@ class TaskViewModel(
                     val updatedParent = if (current.activeSubtaskParent != null) {
                         tasks.find { it.id == current.activeSubtaskParent.id }
                     } else null
-                    current.copy(tasks = tasks, activeSubtaskParent = updatedParent)
+                    val updatedSearchResults = if (
+                        current.searchQuery.isNotBlank() ||
+                        current.searchSelectedProjects.isNotEmpty() ||
+                        current.searchSelectedContexts.isNotEmpty()
+                    ) {
+                        TaskSearchAndSort.executeGeneralSearch(
+                            allTasks = tasks,
+                            query = current.searchQuery,
+                            selectedProjects = current.searchSelectedProjects,
+                            selectedContexts = current.searchSelectedContexts
+                        ).matchingTasks
+                    } else {
+                        current.searchResults
+                    }
+                    current.copy(
+                        tasks = tasks,
+                        activeSubtaskParent = updatedParent,
+                        searchResults = updatedSearchResults
+                    )
                 }
                 NotificationScheduler.scheduleAlarmsForTasks(context, tasks, notifSettings)
             }
@@ -272,21 +292,43 @@ class TaskViewModel(
             it.copy(
                 currentFilter = filter,
                 selectedWeekDate = defaultWeekDate,
-                activeSubtaskParent = null
+                activeSubtaskParent = null,
+                sectionSearchQuery = "",
+                subtaskSearchQuery = ""
             )
         }
     }
 
     fun selectWeekDate(dateStr: String?) {
-        _uiState.update { it.copy(selectedWeekDate = dateStr, activeSubtaskParent = null) }
+        _uiState.update { it.copy(selectedWeekDate = dateStr, activeSubtaskParent = null, subtaskSearchQuery = "") }
     }
 
     fun openSubtaskFocus(parentTask: TaskItem) {
-        _uiState.update { it.copy(activeSubtaskParent = parentTask, isQuickAddVisible = true) }
+        _uiState.update {
+            it.copy(
+                activeSubtaskParent = parentTask,
+                isQuickAddVisible = false,
+                subtaskSearchQuery = ""
+            )
+        }
     }
 
     fun exitSubtaskFocus() {
-        _uiState.update { it.copy(activeSubtaskParent = null) }
+        _uiState.update {
+            it.copy(
+                activeSubtaskParent = null,
+                isQuickAddVisible = false,
+                subtaskSearchQuery = ""
+            )
+        }
+    }
+
+    fun updateSectionSearchQuery(query: String) {
+        _uiState.update { it.copy(sectionSearchQuery = query) }
+    }
+
+    fun updateSubtaskSearchQuery(query: String) {
+        _uiState.update { it.copy(subtaskSearchQuery = query) }
     }
 
     fun toggleQuickAdd() {
@@ -494,7 +536,18 @@ class TaskViewModel(
     }
 
     fun addSubtaskToParent(parent: TaskItem, subtaskInput: String) {
-        val trimmed = subtaskInput.replace(Regex("""\s*\r?\n+\s*"""), " ").trim()
+        addCustomSubtask(parent = parent, rawText = subtaskInput)
+    }
+
+    fun addCustomSubtask(
+        parent: TaskItem,
+        rawText: String,
+        priority: String? = null,
+        dueDate: String? = null,
+        startTime: String? = null,
+        endTime: String? = null
+    ) {
+        val trimmed = rawText.replace(Regex("""\s*\r?\n+\s*"""), " ").trim()
         if (trimmed.isEmpty()) return
 
         var processed = trimmed
@@ -504,6 +557,15 @@ class TaskViewModel(
 
         if (processed.matches(Regex("""^https?://\S+$"""))) {
             processed = "[$processed]($processed)"
+        }
+        if (!dueDate.isNullOrBlank() && !processed.contains("due:")) {
+            processed = "$processed due:$dueDate"
+        }
+        if (!startTime.isNullOrBlank() && !processed.contains("start:")) {
+            processed = "$processed start:$startTime"
+        }
+        if (!endTime.isNullOrBlank() && !processed.contains("end:")) {
+            processed = "$processed end:$endTime"
         }
 
         val todayStr = TodoTxtParser.getTodayString()
@@ -519,7 +581,10 @@ class TaskViewModel(
                 taskRepository.updateTask(updatedParent)
             }
 
-            val subtaskLine = "$todayStr +$parentHash/$processed"
+            val prioPrefix = if (!priority.isNullOrBlank() && priority in listOf("A", "B", "C")) {
+                "($priority) "
+            } else ""
+            val subtaskLine = "${prioPrefix}$todayStr +$parentHash/$processed"
             val parsedSub = TodoTxtParser.parse(subtaskLine)
             if (parsedSub != null) {
                 val insertedId = taskRepository.addTask(parsedSub)
@@ -1127,21 +1192,53 @@ class TaskViewModel(
         }
     }
 
-    fun performSearch(query: String) {
-        val q = query.trim().lowercase()
-        val results = if (q.isEmpty()) {
-            emptyList()
-        } else {
-            _uiState.value.tasks.filter { t ->
-                !t.isCompleted && (
-                    t.text.lowercase().contains(q) ||
-                    t.originalLine.lowercase().contains(q) ||
-                    (t.dueDate != null && t.dueDate.contains(q)) ||
-                    (t.creationDate != null && t.creationDate.contains(q))
-                )
-            }
+    fun performSearch(
+        query: String = _uiState.value.searchQuery,
+        selectedProjects: Set<String> = _uiState.value.searchSelectedProjects,
+        selectedContexts: Set<String> = _uiState.value.searchSelectedContexts
+    ) {
+        val result = TaskSearchAndSort.executeGeneralSearch(
+            allTasks = _uiState.value.tasks,
+            query = query,
+            selectedProjects = selectedProjects,
+            selectedContexts = selectedContexts
+        )
+        _uiState.update {
+            it.copy(
+                searchQuery = query,
+                searchSelectedProjects = selectedProjects,
+                searchSelectedContexts = selectedContexts,
+                searchResults = result.matchingTasks
+            )
         }
-        _uiState.update { it.copy(searchQuery = query, searchResults = results) }
+    }
+
+    fun toggleSearchProjectFilter(projectName: String) {
+        val current = _uiState.value.searchSelectedProjects.toMutableSet()
+        if (!current.add(projectName)) {
+            current.remove(projectName)
+        }
+        performSearch(selectedProjects = current)
+    }
+
+    fun toggleSearchContextFilter(contextName: String) {
+        val current = _uiState.value.searchSelectedContexts.toMutableSet()
+        if (!current.add(contextName)) {
+            current.remove(contextName)
+        }
+        performSearch(selectedContexts = current)
+    }
+
+    fun clearSearchFilters() {
+        performSearch(
+            query = _uiState.value.searchQuery,
+            selectedProjects = emptySet(),
+            selectedContexts = emptySet()
+        )
+    }
+
+    fun refreshMarkdownFiles() {
+        fetchMarkdownFiles()
     }
 
     private fun fetchMarkdownFiles() {
@@ -1164,6 +1261,10 @@ class TaskViewModel(
         viewModelScope.launch {
             val res = taskRepository.saveMarkdownContent(fileName, "# $fileName\n")
             if (res.isSuccess) {
+                _uiState.update { current ->
+                    val updated = (current.availableMarkdownFiles + fileName).distinct().sorted()
+                    current.copy(availableMarkdownFiles = updated)
+                }
                 fetchMarkdownFiles()
                 _events.emit("Archivo $fileName creado y adjuntado")
                 onCreated(fileName)
@@ -1175,6 +1276,140 @@ class TaskViewModel(
                 )
                 val detail = res.exceptionOrNull()?.message ?: "Error de conexión"
                 _events.emit("No se pudo crear $fileName: $detail")
+            }
+        }
+    }
+
+    suspend fun deleteMarkdownFileAndUnlink(filename: String): Result<Unit> {
+        val cleanName = filename.trim()
+        if (cleanName.isEmpty()) return Result.failure(IllegalArgumentException("Nombre vacío"))
+        val res = taskRepository.deleteMarkdownFile(cleanName)
+        if (res.isSuccess) {
+            val allTasks = taskRepository.tasksFlow.first()
+            var anyTaskUpdated = false
+            allTasks.forEach { task ->
+                if (task.mdLinks.any { it.equals(cleanName, ignoreCase = true) } ||
+                    task.text.contains("[$cleanName]", ignoreCase = true)
+                ) {
+                    val updatedText = task.text
+                        .replace(Regex("""\[${Regex.escape(cleanName)}\]""", RegexOption.IGNORE_CASE), "")
+                        .replace(Regex("""\s{2,}"""), " ")
+                        .trim()
+                    val candidate = task.copy(text = updatedText)
+                    val serialized = TodoTxtParser.stringify(candidate)
+                    val reparsed = TodoTxtParser.parse(serialized, id = task.id, sortOrder = task.sortOrder)
+                    taskRepository.updateTask(reparsed ?: candidate)
+                    anyTaskUpdated = true
+                }
+            }
+            if (anyTaskUpdated) {
+                saveToWebDavNow()
+            }
+            _uiState.update { current ->
+                current.copy(
+                    availableMarkdownFiles = current.availableMarkdownFiles.filterNot {
+                        it.equals(cleanName, ignoreCase = true)
+                    }
+                )
+            }
+            fetchMarkdownFiles()
+            _events.emit("Archivo $cleanName eliminado")
+        } else {
+            DiagnosticLogger.logError(
+                tag = "TaskMarkdown",
+                description = "Error al eliminar archivo Markdown '$cleanName'",
+                throwable = res.exceptionOrNull()
+            )
+            _events.emit("No se pudo eliminar $cleanName: ${res.exceptionOrNull()?.message ?: "Error"}")
+        }
+        return res
+    }
+
+    suspend fun findOrphanMarkdownFiles(): Result<List<String>> {
+        val remoteRes = taskRepository.fetchMarkdownFiles()
+        if (remoteRes.isFailure) {
+            return Result.failure(remoteRes.exceptionOrNull() ?: Exception("No se pudieron listar archivos .md"))
+        }
+        val remoteFiles = remoteRes.getOrDefault(emptyList())
+        _uiState.update { it.copy(availableMarkdownFiles = remoteFiles) }
+        val allTasks = taskRepository.tasksFlow.first()
+        val orphans = MarkdownFileCleaner.findOrphanMarkdownFiles(remoteFiles, allTasks)
+        return Result.success(orphans)
+    }
+
+    suspend fun deleteOrphanMarkdownFiles(orphans: List<String>): Result<Int> {
+        if (orphans.isEmpty()) return Result.success(0)
+        var deletedCount = 0
+        var lastError: Throwable? = null
+        orphans.forEach { filename ->
+            val res = taskRepository.deleteMarkdownFile(filename)
+            if (res.isSuccess) {
+                deletedCount++
+            } else {
+                lastError = res.exceptionOrNull()
+            }
+        }
+        val currentRemote = taskRepository.fetchMarkdownFiles()
+        if (currentRemote.isSuccess) {
+            _uiState.update { it.copy(availableMarkdownFiles = currentRemote.getOrDefault(emptyList())) }
+        } else {
+            val lowerOrphans = orphans.map { it.lowercase(Locale.ROOT) }.toSet()
+            _uiState.update { current ->
+                current.copy(
+                    availableMarkdownFiles = current.availableMarkdownFiles.filterNot {
+                        it.lowercase(Locale.ROOT) in lowerOrphans
+                    }
+                )
+            }
+        }
+        return if (deletedCount == 0 && lastError != null) {
+            _events.emit("Error al limpiar markdowns huérfanos: ${lastError?.message}")
+            Result.failure(lastError!!)
+        } else {
+            val msg = if (lastError == null) {
+                if (deletedCount == 1) "Se eliminó 1 markdown huérfano"
+                else "Se eliminaron $deletedCount markdowns huérfanos"
+            } else {
+                "Eliminados $deletedCount de ${orphans.size} markdowns huérfanos"
+            }
+            _events.emit(msg)
+            Result.success(deletedCount)
+        }
+    }
+
+    fun navigateToLinkedTask(target: TaskItem) {
+        val allTasks = _uiState.value.tasks
+        val targetToFocus = if (target.isSubtask && !target.parentKey.isNullOrBlank()) {
+            val pKey = target.parentKey
+            allTasks.firstOrNull { candidate ->
+                !candidate.isSubtask && when {
+                    pKey.startsWith("+") -> candidate.projects.contains(pKey.substring(1))
+                    pKey.startsWith("@") -> candidate.contexts.contains(pKey.substring(1))
+                    else -> false
+                }
+            }
+        } else {
+            target
+        }
+        if (targetToFocus != null) {
+            _uiState.update {
+                it.copy(
+                    currentFilter = FilterType.All,
+                    activeSubtaskParent = targetToFocus,
+                    isQuickAddVisible = false,
+                    sectionSearchQuery = "",
+                    subtaskSearchQuery = ""
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    currentFilter = FilterType.All,
+                    activeSubtaskParent = null,
+                    isQuickAddVisible = false,
+                    sectionSearchQuery = "",
+                    subtaskSearchQuery = ""
+                )
             }
         }
     }
@@ -1280,6 +1515,18 @@ class TaskViewModel(
         }
     }
 
+    fun getUntranscribedAudioRefs(): List<String> {
+        val seen = linkedSetOf<String>()
+        _uiState.value.tasks.forEach { task ->
+            TaskRepositoryImpl.extractAudioRefs(task.text).forEach { ref ->
+                if (TranscriptionEngine.readExistingTranscript(context, ref) == null) {
+                    seen.add(ref)
+                }
+            }
+        }
+        return seen.toList()
+    }
+
     fun startAudioTranscription(
         audioRef: String,
         model: SttModelInfo,
@@ -1318,11 +1565,80 @@ class TaskViewModel(
         }
     }
 
+    fun startBatchAudioTranscription(
+        audioRefs: List<String>,
+        model: SttModelInfo,
+        preferences: TranscriptionPreferences
+    ) {
+        val pendingRefs = audioRefs.distinct().filter { ref ->
+            TranscriptionEngine.readExistingTranscript(context, ref) == null &&
+                _uiState.value.activeTranscriptions[ref]?.isRunning != true
+        }
+        if (pendingRefs.isEmpty()) {
+            viewModelScope.launch {
+                _events.emit("Todos los audios ya tienen transcripción")
+            }
+            return
+        }
+        viewModelScope.launch {
+            settingsRepository.updateTranscriptionPreferences(preferences)
+            val cfg = settingsRepository.configFlow.first()
+            latestWebDavConfig = cfg
+            var successCount = 0
+            var failCount = 0
+            var anyUpdated = false
+
+            pendingRefs.forEach { audioRef ->
+                val res = transcriptionEngine.transcribeAudio(
+                    audioRef = audioRef,
+                    model = model,
+                    prefs = preferences,
+                    webDavConfig = cfg
+                )
+                if (res.isSuccess) {
+                    successCount++
+                    val txtFile = res.getOrThrow()
+                    val newTranscript = runCatching { txtFile.readText(Charsets.UTF_8).trim() }
+                        .getOrNull()
+                        .orEmpty()
+                    if (newTranscript.isNotBlank()) {
+                        val updated = applyTranscriptToMatchingTasks(
+                            audioRef = audioRef,
+                            transcript = newTranscript,
+                            previousTranscript = null,
+                            saveImmediately = false
+                        )
+                        if (updated) anyUpdated = true
+                    }
+                } else {
+                    failCount++
+                    DiagnosticLogger.logError(
+                        tag = "SttTranscription",
+                        description = "Error en transcripción en lote de '$audioRef'",
+                        throwable = res.exceptionOrNull()
+                    )
+                }
+            }
+
+            if (anyUpdated) {
+                saveToWebDavNow()
+            }
+
+            val summary = if (failCount == 0) {
+                "Transcripción completada: $successCount audio(s)"
+            } else {
+                "Transcritos $successCount de ${pendingRefs.size} audio(s) ($failCount con error)"
+            }
+            _events.emit(summary)
+        }
+    }
+
     private suspend fun applyTranscriptToMatchingTasks(
         audioRef: String,
         transcript: String,
-        previousTranscript: String?
-    ) {
+        previousTranscript: String?,
+        saveImmediately: Boolean = true
+    ): Boolean {
         val targetFileName = audioRef.substringAfterLast('/').trim()
         val allTasks = taskRepository.tasksFlow.first()
         var anyUpdated = false
@@ -1347,9 +1663,10 @@ class TaskViewModel(
                 }
             }
         }
-        if (anyUpdated) {
+        if (anyUpdated && saveImmediately) {
             saveToWebDavNow()
         }
+        return anyUpdated
     }
 
     companion object {

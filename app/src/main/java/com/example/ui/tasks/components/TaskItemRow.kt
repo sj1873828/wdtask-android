@@ -193,12 +193,15 @@ fun TaskItemRow(
             .clip(if (isSubtaskRow) RoundedCornerShape(8.dp) else RoundedCornerShape(14.dp))
             .combinedClickable(
                 onClick = {
-                    if (!task.isCompleted && !isSubtaskRow) {
-                        actionsOpen = !actionsOpen
+                    when {
+                        !isSubtaskRow && !isMaximizedHeader -> onOpenSubtaskFocus()
+                        isMaximizedHeader && !task.isCompleted -> actionsOpen = !actionsOpen
+                        isSubtaskRow -> onEditTask()
                     }
                 },
                 onDoubleClick = onEditTask
             )
+            .testTag(if (isSubtaskRow) "subtask_item_card_${task.id}" else "task_item_card_${task.id}")
     ) {
         Column(
             modifier = Modifier
@@ -319,7 +322,7 @@ fun TaskItemRow(
                             )
                         }
 
-                        // Quick actions on row right: "+", copy / maximize (when no subtasks badge), and dropdown
+                        // Quick actions on row right: maximize (first icon right of text), "+", copy, and dropdown
                         if (!task.isCompleted && !isSubtaskRow) {
                             val rotation by animateFloatAsState(targetValue = if (actionsOpen) 180f else 0f, label = "chevron")
                             Row(
@@ -327,6 +330,19 @@ fun TaskItemRow(
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 if (!isMaximizedHeader) {
+                                    IconButton(
+                                        onClick = onOpenSubtaskFocus,
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .testTag("task_maximize_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.OpenInFull,
+                                            contentDescription = "Maximizar tarea y subtareas",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                     IconButton(
                                         onClick = onQuickAddSubtask,
                                         modifier = Modifier.size(28.dp)
@@ -337,19 +353,6 @@ fun TaskItemRow(
                                             tint = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.size(18.dp)
                                         )
-                                    }
-                                    if (subtasks.isEmpty()) {
-                                        IconButton(
-                                            onClick = onOpenSubtaskFocus,
-                                            modifier = Modifier.size(28.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.OpenInFull,
-                                                contentDescription = "Maximizar tarea y subtareas",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
                                     }
                                 } else {
                                     IconButton(
@@ -420,6 +423,21 @@ fun TaskItemRow(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
+                                if (!isMaximizedHeader) {
+                                    IconButton(
+                                        onClick = onOpenSubtaskFocus,
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .testTag("task_maximize_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.OpenInFull,
+                                            contentDescription = "Maximizar tarea y subtareas",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
                                 IconButton(
                                     onClick = onCopyTask,
                                     modifier = Modifier.size(28.dp)
@@ -430,19 +448,6 @@ fun TaskItemRow(
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(16.dp)
                                     )
-                                }
-                                if (!isMaximizedHeader) {
-                                    IconButton(
-                                        onClick = onOpenSubtaskFocus,
-                                        modifier = Modifier.size(28.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.OpenInFull,
-                                            contentDescription = "Maximizar tarea y subtareas",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -947,6 +952,7 @@ private fun buildTaskAnnotatedString(
         .replace(Regex("""start:\d{2}:\d{2}"""), "")
         .replace(Regex("""end:\d{2}:\d{2}"""), "")
         .replace(Regex("""spent:\S+"""), "")
+        .replace(Regex("""\[[a-zA-Z0-9_\-.]+\.md\]"""), "")
 
     // If preview image is rendered separately, strip markdown image syntax ![alt](url)
     if (showImages) {

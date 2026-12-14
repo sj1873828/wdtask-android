@@ -3,6 +3,7 @@ package com.example.ui.navigation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -23,7 +24,9 @@ import com.example.di.AppContainer
 import com.example.ui.dashboard.CalendarScreen
 import com.example.ui.dashboard.DashboardScreen
 import com.example.ui.dashboard.TimelineScreen
+import com.example.ui.markdown.LocalMarkdownWorkspaceHost
 import com.example.ui.markdown.MarkdownViewerScreen
+import com.example.ui.markdown.MarkdownWorkspaceController
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.settings.SettingsViewModel
 import com.example.ui.stats.AgendaStatsScreen
@@ -88,6 +91,40 @@ fun WdTaskNavGraph(
             }
         }
         onSharedPayloadConsumed()
+    }
+
+    val navigateToTaskInList: (TaskItem) -> Unit = remember(taskViewModel, navController) {
+        { targetTask ->
+            taskViewModel.navigateToLinkedTask(targetTask)
+            val popped = navController.popBackStack(Screen.TaskList.route, inclusive = false)
+            if (!popped) {
+                navController.navigate(Screen.TaskList.createRoute("all")) {
+                    launchSingleTop = true
+                }
+            }
+        }
+    }
+
+    val markdownWorkspaceHost = LocalMarkdownWorkspaceHost.current
+    val markdownController = remember(taskViewModel, appContainer.taskRepository, navController) {
+        MarkdownWorkspaceController(
+            taskRepository = appContainer.taskRepository,
+            tasksProvider = { taskViewModel.uiState.value.tasks },
+            onOpenTaskInList = navigateToTaskInList,
+            onToggleTaskCompleted = { task -> taskViewModel.toggleTaskCompleted(task) },
+            onDeleteMarkdownFile = { filename -> taskViewModel.deleteMarkdownFileAndUnlink(filename) },
+            onFindOrphanMarkdownFiles = { taskViewModel.findOrphanMarkdownFiles() },
+            onDeleteOrphanMarkdownFiles = { orphans -> taskViewModel.deleteOrphanMarkdownFiles(orphans) },
+            onRefreshMarkdownFiles = { taskViewModel.refreshMarkdownFiles() }
+        )
+    }
+    DisposableEffect(markdownWorkspaceHost, markdownController) {
+        markdownWorkspaceHost?.controller = markdownController
+        onDispose {
+            if (markdownWorkspaceHost?.controller === markdownController) {
+                markdownWorkspaceHost.controller = null
+            }
+        }
     }
 
     NavHost(
@@ -202,7 +239,8 @@ fun WdTaskNavGraph(
                 taskRepository = appContainer.taskRepository,
                 onNavigateBack = {
                     navController.popBackStack()
-                }
+                },
+                onOpenLinkedTask = navigateToTaskInList
             )
         }
     }

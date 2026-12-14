@@ -27,6 +27,8 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.notification.NotificationHelper
+import com.example.ui.markdown.LocalMarkdownWorkspaceHost
+import com.example.ui.markdown.MarkdownWorkspaceHost
 import com.example.ui.navigation.WdTaskNavGraph
 import com.example.ui.tasks.components.LocalTaskComposerOverlayHost
 import com.example.ui.tasks.components.ReminderLaunchPayload
@@ -90,7 +92,11 @@ class MainActivity : ComponentActivity() {
             ) {
                 WdTaskTheme(darkTheme = isDark) {
                     val composerOverlayHost = remember { TaskComposerOverlayHost() }
-                    CompositionLocalProvider(LocalTaskComposerOverlayHost provides composerOverlayHost) {
+                    val markdownWorkspaceHost = remember { MarkdownWorkspaceHost() }
+                    CompositionLocalProvider(
+                        LocalTaskComposerOverlayHost provides composerOverlayHost,
+                        LocalMarkdownWorkspaceHost provides markdownWorkspaceHost
+                    ) {
                         Surface(modifier = Modifier.fillMaxSize()) {
                             Box(modifier = Modifier.fillMaxSize()) {
                                 WdTaskNavGraph(

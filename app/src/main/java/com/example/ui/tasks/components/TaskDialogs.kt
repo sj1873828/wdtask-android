@@ -37,8 +37,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Check
@@ -47,7 +50,10 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -56,6 +62,7 @@ import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.ForkRight
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -100,7 +107,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.example.data.model.SortDirection
+import com.example.data.model.TagMetrics
+import com.example.data.model.TagSortCriterion
 import com.example.data.model.TaskItem
+import com.example.data.model.TaskSearchAndSort
+import com.example.data.model.TaskTextFormatter
 import com.example.data.model.TodoTxtParser
 import com.example.data.repository.TaskRepositoryImpl
 import com.example.image.TaskImageStorage
@@ -565,64 +577,459 @@ internal fun AttachImageSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchDialog(
     query: String,
     results: List<TaskItem>,
+    projectMetrics: List<TagMetrics>,
+    contextMetrics: List<TagMetrics>,
+    selectedProjects: Set<String>,
+    selectedContexts: Set<String>,
     onQueryChange: (String) -> Unit,
+    onToggleProjectFilter: (String) -> Unit,
+    onToggleContextFilter: (String) -> Unit,
+    onClearFilters: () -> Unit,
     onSelectTask: (TaskItem) -> Unit,
+    onEditTask: (TaskItem) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    var contextMenuOpen by remember { mutableStateOf(false) }
+    var projectMenuOpen by remember { mutableStateOf(false) }
+    var tagFilterMode by remember { mutableStateOf(0) } // 0 = Todos, 1 = Contextos, 2 = Proyectos
+
+    val normalizedTagQuery = remember(query) {
+        query.trim().removePrefix("#").removePrefix("+").removePrefix("@").lowercase(Locale.ROOT)
+    }
+    val visibleContexts = remember(contextMetrics, normalizedTagQuery, selectedContexts) {
+        val matched = if (normalizedTagQuery.isEmpty()) contextMetrics
+        else contextMetrics.filter { it.name.lowercase(Locale.ROOT).contains(normalizedTagQuery) || it.name in selectedContexts }
+        matched.sortedWith(compareByDescending<TagMetrics> { it.name in selectedContexts }.thenByDescending { it.pendingTaskCount })
+    }
+    val visibleProjects = remember(projectMetrics, normalizedTagQuery, selectedProjects) {
+        val matched = if (normalizedTagQuery.isEmpty()) projectMetrics
+        else projectMetrics.filter { it.name.lowercase(Locale.ROOT).contains(normalizedTagQuery) || it.name in selectedProjects }
+        matched.sortedWith(compareByDescending<TagMetrics> { it.name in selectedProjects }.thenByDescending { it.pendingTaskCount })
+    }
+    val hasActiveFilters = selectedProjects.isNotEmpty() || selectedContexts.isNotEmpty()
+    val hasQueryOrFilters = query.isNotBlank() || hasActiveFilters
+
+    Dialog(
         onDismissRequest = onDismiss,
-        title = {
-            OutlinedTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                placeholder = { Text("Buscar tareas...") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-        },
-        text = {
-            LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 350.dp)) {
-                if (results.isEmpty() && query.isNotBlank()) {
-                    item {
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 24.dp)
+                .heightIn(max = 640.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Búsqueda general",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Cerrar búsqueda")
+                    }
+                }
+
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    placeholder = { Text("Buscar textos, proyectos, contextos o tareas...") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { onQueryChange("") }) {
+                                Icon(Icons.Default.Close, contentDescription = "Limpiar búsqueda")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("general_search_input")
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // BLOCK 1: Contexts & Projects (with controls to select or filter by context and project)
+                    item(key = "block_tags_header") {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Textos, contextos y proyectos",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    if (hasActiveFilters) {
+                                        TextButton(
+                                            onClick = onClearFilters,
+                                            modifier = Modifier.testTag("clear_search_filters_button")
+                                        ) {
+                                            Text("Limpiar (${selectedProjects.size + selectedContexts.size})")
+                                        }
+                                    }
+                                }
+
+                                // Controls to filter/select by Context and Project
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    // Context dropdown control
+                                    Box {
+                                        OutlinedButton(
+                                            onClick = { contextMenuOpen = true },
+                                            modifier = Modifier.testTag("search_context_dropdown_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Label,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = if (selectedContexts.isEmpty()) "Contexto: Todos"
+                                                else "Contexto (${selectedContexts.size})"
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Default.ArrowDropDown,
+                                                contentDescription = "Seleccionar contexto"
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = contextMenuOpen,
+                                            onDismissRequest = { contextMenuOpen = false }
+                                        ) {
+                                            if (contextMetrics.isEmpty()) {
+                                                DropdownMenuItem(
+                                                    text = { Text("No hay contextos") },
+                                                    onClick = { contextMenuOpen = false }
+                                                )
+                                            } else {
+                                                contextMetrics.forEach { ctx ->
+                                                    val isSel = ctx.name in selectedContexts
+                                                    DropdownMenuItem(
+                                                        text = { Text("@${ctx.name} (${ctx.pendingTaskCount})") },
+                                                        leadingIcon = {
+                                                            if (isSel) {
+                                                                Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                                            }
+                                                        },
+                                                        onClick = {
+                                                            onToggleContextFilter(ctx.name)
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Project dropdown control
+                                    Box {
+                                        OutlinedButton(
+                                            onClick = { projectMenuOpen = true },
+                                            modifier = Modifier.testTag("search_project_dropdown_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Folder,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = if (selectedProjects.isEmpty()) "Proyecto: Todos"
+                                                else "Proyecto (${selectedProjects.size})"
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Default.ArrowDropDown,
+                                                contentDescription = "Seleccionar proyecto"
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = projectMenuOpen,
+                                            onDismissRequest = { projectMenuOpen = false }
+                                        ) {
+                                            if (projectMetrics.isEmpty()) {
+                                                DropdownMenuItem(
+                                                    text = { Text("No hay proyectos") },
+                                                    onClick = { projectMenuOpen = false }
+                                                )
+                                            } else {
+                                                projectMetrics.forEach { proj ->
+                                                    val isSel = proj.name in selectedProjects
+                                                    DropdownMenuItem(
+                                                        text = { Text("#${proj.name} (${proj.pendingTaskCount})") },
+                                                        leadingIcon = {
+                                                            if (isSel) {
+                                                                Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                                            }
+                                                        },
+                                                        onClick = {
+                                                            onToggleProjectFilter(proj.name)
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Quick mode chips to focus Contexts or Projects inside block 1
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(
+                                        selected = tagFilterMode == 0,
+                                        onClick = { tagFilterMode = 0 },
+                                        label = { Text("Todos") }
+                                    )
+                                    FilterChip(
+                                        selected = tagFilterMode == 1,
+                                        onClick = { tagFilterMode = 1 },
+                                        label = { Text("Contextos (${visibleContexts.size})") }
+                                    )
+                                    FilterChip(
+                                        selected = tagFilterMode == 2,
+                                        onClick = { tagFilterMode = 2 },
+                                        label = { Text("Proyectos (${visibleProjects.size})") }
+                                    )
+                                }
+
+                                // Selectable Context & Project chips
+                                val showContexts = tagFilterMode == 0 || tagFilterMode == 1
+                                val showProjects = tagFilterMode == 0 || tagFilterMode == 2
+                                val anyChips = (showContexts && visibleContexts.isNotEmpty()) ||
+                                    (showProjects && visibleProjects.isNotEmpty())
+
+                                if (anyChips) {
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (showContexts) {
+                                            visibleContexts.forEach { ctx ->
+                                                val isSelected = ctx.name in selectedContexts
+                                                FilterChip(
+                                                    selected = isSelected,
+                                                    onClick = { onToggleContextFilter(ctx.name) },
+                                                    leadingIcon = if (isSelected) {
+                                                        {
+                                                            Icon(
+                                                                Icons.Default.Check,
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                        }
+                                                    } else null,
+                                                    label = {
+                                                        Text(
+                                                            text = "@${ctx.name} (${ctx.pendingTaskCount})",
+                                                            color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else getTagColor(ctx.name)
+                                                        )
+                                                    }
+                                                )
+                                            }
+                                        }
+                                        if (showProjects) {
+                                            visibleProjects.forEach { proj ->
+                                                val isSelected = proj.name in selectedProjects
+                                                FilterChip(
+                                                    selected = isSelected,
+                                                    onClick = { onToggleProjectFilter(proj.name) },
+                                                    leadingIcon = if (isSelected) {
+                                                        {
+                                                            Icon(
+                                                                Icons.Default.Check,
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                        }
+                                                    } else null,
+                                                    label = {
+                                                        Text(
+                                                            text = "#${proj.name} (${proj.pendingTaskCount})",
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else getTagColor(proj.name)
+                                                        )
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Text(
+                                        text = "No hay contextos ni proyectos que coincidan.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // BLOCK 2: Tasks
+                    item(key = "block_tasks_header") {
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "No se encontraron tareas.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(16.dp)
+                            text = if (hasQueryOrFilters) "Tareas (${results.size})" else "Tareas",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
-                } else {
-                    items(results) { task ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSelectTask(task); onDismiss() }
-                                .padding(vertical = 10.dp, horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.CalendarToday, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(text = task.text, style = MaterialTheme.typography.bodyMedium)
-                                if (task.dueDate != null) {
-                                    Text(text = "Vence: ${task.dueDate}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                    if (!hasQueryOrFilters) {
+                        item(key = "tasks_prompt") {
+                            Text(
+                                text = "Escribe un texto o selecciona un contexto o proyecto arriba para buscar tareas.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        }
+                    } else if (results.isEmpty()) {
+                        item(key = "tasks_empty") {
+                            Text(
+                                text = "No se encontraron tareas con esos criterios.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        }
+                    } else {
+                        items(results, key = { "search_task_${it.id}" }) { task ->
+                            val cleanTitle = remember(task) {
+                                TaskTextFormatter.toPlainText(task).ifBlank { task.text }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        onSelectTask(task)
+                                        onDismiss()
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = if (task.isSubtask) Icons.Outlined.ForkRight else Icons.Default.CalendarToday,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = cleanTitle,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            if (task.isSubtask) {
+                                                Text(
+                                                    text = "Subtarea",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                            if (task.dueDate != null) {
+                                                Text(
+                                                    text = "Vence: ${task.dueDate}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            task.projects.filter { !it.startsWith("id_") }.forEach { p ->
+                                                Text(
+                                                    text = "#$p",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = getTagColor(p)
+                                                )
+                                            }
+                                            task.contexts.forEach { c ->
+                                                Text(
+                                                    text = "@$c",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = getTagColor(c)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            onEditTask(task)
+                                            onDismiss()
+                                        },
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Edit,
+                                            contentDescription = "Editar tarea",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cerrar")
-            }
         }
-    )
+    }
 }
 
 @Composable
@@ -679,102 +1086,328 @@ fun NotificationsDialog(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TagCloudDialog(
-    projects: Map<String, Int>,
-    contexts: Map<String, Int>,
+    projectMetrics: List<TagMetrics>,
+    contextMetrics: List<TagMetrics>,
     pinnedTags: List<String> = emptyList(),
     showPinActions: Boolean = false,
     onTogglePinTag: (String) -> Unit = {},
     onSelectTag: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    var filterQuery by remember { mutableStateOf("") }
+    var sortCriterion by remember { mutableStateOf(TagSortCriterion.PENDING_TASKS) }
+    var sortDirection by remember { mutableStateOf(SortDirection.DESCENDING) }
+    var sortMenuOpen by remember { mutableStateOf(false) }
+
+    val sortedProjects = remember(projectMetrics, filterQuery, sortCriterion, sortDirection) {
+        TaskSearchAndSort.filterAndSortTagMetrics(projectMetrics, filterQuery, sortCriterion, sortDirection)
+    }
+    val sortedContexts = remember(contextMetrics, filterQuery, sortCriterion, sortDirection) {
+        TaskSearchAndSort.filterAndSortTagMetrics(contextMetrics, filterQuery, sortCriterion, sortDirection)
+    }
+
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text("Proyectos y Contextos") },
-        text = {
-            Column(modifier = Modifier.fillMaxWidth().heightIn(max = 350.dp).verticalScroll(rememberScrollState())) {
-                FlowRow(
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 24.dp)
+                .heightIn(max = 620.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            ) {
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    for ((proj, count) in projects) {
-                        val tagKey = "+$proj"
-                        val isPinned = pinnedTags.any { it.equals(tagKey, ignoreCase = true) }
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = "#$proj ($count)",
-                                    color = getTagColor(proj),
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier
-                                        .clickable { onSelectTag(tagKey); onDismiss() }
-                                        .padding(
-                                            start = 10.dp,
-                                            top = 6.dp,
-                                            bottom = 6.dp,
-                                            end = if (showPinActions) 4.dp else 10.dp
-                                        )
-                                )
-                                if (showPinActions) {
-                                    IconButton(
-                                        onClick = { onTogglePinTag(tagKey) },
-                                        modifier = Modifier.size(32.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                                            contentDescription = if (isPinned) "Desanclar #$proj" else "Anclar #$proj",
-                                            tint = if (isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
+                    Text(
+                        text = "Proyectos y Contextos",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Cerrar")
+                    }
+                }
+
+                // Filter field + Sort control right next to it
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = filterQuery,
+                        onValueChange = { filterQuery = it },
+                        placeholder = { Text("Filtrar...") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (filterQuery.isNotEmpty()) {
+                                IconButton(onClick = { filterQuery = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Limpiar filtro")
                                 }
                             }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("tag_cloud_filter_input")
+                    )
+
+                    Box {
+                        IconButton(
+                            onClick = { sortMenuOpen = true },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .testTag("tag_cloud_sort_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Sort,
+                                contentDescription = "Criterio de ordenación",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = sortMenuOpen,
+                            onDismissRequest = { sortMenuOpen = false }
+                        ) {
+                            TagSortCriterion.entries.forEach { criterion ->
+                                val isSelected = sortCriterion == criterion
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = criterion.label,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        if (isSelected) {
+                                            Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    },
+                                    onClick = {
+                                        sortCriterion = criterion
+                                        sortMenuOpen = false
+                                    }
+                                )
+                            }
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Mayor a menor") },
+                                leadingIcon = {
+                                    if (sortDirection == SortDirection.DESCENDING) {
+                                        Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    }
+                                },
+                                onClick = {
+                                    sortDirection = SortDirection.DESCENDING
+                                    sortMenuOpen = false
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Menor a mayor") },
+                                leadingIcon = {
+                                    if (sortDirection == SortDirection.ASCENDING) {
+                                        Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    }
+                                },
+                                onClick = {
+                                    sortDirection = SortDirection.ASCENDING
+                                    sortMenuOpen = false
+                                }
+                            )
                         }
                     }
-                    for ((ctx, count) in contexts) {
-                        val tagKey = "@$ctx"
-                        val isPinned = pinnedTags.any { it.equals(tagKey, ignoreCase = true) }
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = "@$ctx ($count)",
-                                    color = getTagColor(ctx),
-                                    modifier = Modifier
-                                        .clickable { onSelectTag(tagKey); onDismiss() }
-                                        .padding(
-                                            start = 10.dp,
-                                            top = 6.dp,
-                                            bottom = 6.dp,
-                                            end = if (showPinActions) 4.dp else 10.dp
-                                        )
-                                )
-                                if (showPinActions) {
-                                    IconButton(
-                                        onClick = { onTogglePinTag(tagKey) },
-                                        modifier = Modifier.size(32.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                                            contentDescription = if (isPinned) "Desanclar @$ctx" else "Anclar @$ctx",
-                                            tint = if (isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
-                                }
+
+                    IconButton(
+                        onClick = {
+                            sortDirection = if (sortDirection == SortDirection.DESCENDING) {
+                                SortDirection.ASCENDING
+                            } else {
+                                SortDirection.DESCENDING
                             }
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .testTag("tag_cloud_sort_direction_button")
+                    ) {
+                        Icon(
+                            imageVector = if (sortDirection == SortDirection.DESCENDING) {
+                                Icons.Default.ArrowDownward
+                            } else {
+                                Icons.Default.ArrowUpward
+                            },
+                            contentDescription = sortDirection.label,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Orden: ${sortCriterion.label} · ${sortDirection.label}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item(key = "tag_cloud_projects_header") {
+                        Text(
+                            text = "Proyectos (${sortedProjects.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    if (sortedProjects.isEmpty()) {
+                        item(key = "tag_cloud_projects_empty") {
+                            Text(
+                                text = "No hay proyectos que coincidan.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        items(sortedProjects, key = { "cloud_proj_${it.name}" }) { item ->
+                            val tagKey = "+${item.name}"
+                            val isPinned = pinnedTags.any { it.equals(tagKey, ignoreCase = true) }
+                            TagMetricsRowCard(
+                                label = "#${item.name}",
+                                accentColor = getTagColor(item.name),
+                                pendingTasks = item.pendingTaskCount,
+                                pendingSubtasks = item.pendingSubtaskCount,
+                                isPinned = isPinned,
+                                showPinAction = showPinActions,
+                                onTogglePin = { onTogglePinTag(tagKey) },
+                                onClick = {
+                                    onSelectTag(tagKey)
+                                    onDismiss()
+                                }
+                            )
+                        }
+                    }
+
+                    item(key = "tag_cloud_contexts_header") {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Contextos (${sortedContexts.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    if (sortedContexts.isEmpty()) {
+                        item(key = "tag_cloud_contexts_empty") {
+                            Text(
+                                text = "No hay contextos que coincidan.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        items(sortedContexts, key = { "cloud_ctx_${it.name}" }) { item ->
+                            val tagKey = "@${item.name}"
+                            val isPinned = pinnedTags.any { it.equals(tagKey, ignoreCase = true) }
+                            TagMetricsRowCard(
+                                label = "@${item.name}",
+                                accentColor = getTagColor(item.name),
+                                pendingTasks = item.pendingTaskCount,
+                                pendingSubtasks = item.pendingSubtaskCount,
+                                isPinned = isPinned,
+                                showPinAction = showPinActions,
+                                onTogglePin = { onTogglePinTag(tagKey) },
+                                onClick = {
+                                    onSelectTag(tagKey)
+                                    onDismiss()
+                                }
+                            )
                         }
                     }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Cerrar") } }
-    )
+        }
+    }
+}
+
+@Composable
+private fun TagMetricsRowCard(
+    label: String,
+    accentColor: Color,
+    pendingTasks: Int,
+    pendingSubtasks: Int,
+    isPinned: Boolean,
+    showPinAction: Boolean,
+    onTogglePin: () -> Unit,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    color = accentColor,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "$pendingTasks tareas pendientes · $pendingSubtasks subtareas pendientes",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (showPinAction) {
+                IconButton(
+                    onClick = onTogglePin,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                        contentDescription = if (isPinned) "Desanclar $label" else "Anclar $label",
+                        tint = if (isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -846,30 +1479,21 @@ fun ImportUrlDialog(
     )
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AddSubtaskDialog(
     parentTask: TaskItem,
+    availableProjects: List<String> = emptyList(),
+    availableContexts: List<String> = emptyList(),
+    availableMarkdownFiles: List<String> = emptyList(),
+    onCreateMarkdownFile: (rawName: String, onCreated: (String) -> Unit) -> Unit = { _, _ -> },
+    initialPanel: ComposerPanel = ComposerPanel.NONE,
+    initialDetailsExpanded: Boolean = false,
+    initialTriggerVoice: Boolean = false,
+    initialTriggerImage: Boolean = false,
     onDismiss: () -> Unit,
-    onAddSubtask: (String) -> Unit
+    onAddSubtask: (String) -> Unit = {},
+    onAddCustomSubtask: ((text: String, priority: String?, dueDate: String?, startTime: String?, endTime: String?) -> Unit)? = null
 ) {
-    val context = LocalContext.current
-    var subtaskText by remember { mutableStateOf("") }
-    var attachedImagePath by remember { mutableStateOf<String?>(null) }
-    val focusRequester = remember { FocusRequester() }
-
-    LaunchedEffect(parentTask.id) {
-        focusRequester.requestFocus()
-    }
-
-    val receiveImageListener = rememberImageContentReceiveListener { newPath ->
-        val prev = attachedImagePath
-        if (prev != null && prev != newPath) {
-            TaskImageStorage.deleteLocalImageFile(context, prev)
-        }
-        attachedImagePath = newPath
-    }
-
     val cleanParentLabel = remember(parentTask.text) {
         parentTask.text
             .replace(Regex("""title:\[(.*?)\]\s*url:\[.*?\]""")) { it.groupValues[1] }
@@ -880,203 +1504,35 @@ fun AddSubtaskDialog(
             .ifBlank { parentTask.text }
     }
 
-    val buildFinalSubtaskText = {
-        val trimmed = subtaskText.trim()
-        val img = attachedImagePath
-        if (img != null) {
-            val stamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
-            val title = trimmed.ifBlank { "Imagen ($stamp)" }
-            "$title image:[$img]"
-        } else {
-            trimmed
-        }
-    }
-
-    val submitAndClose = {
-        val finalText = buildFinalSubtaskText()
-        if (finalText.isNotEmpty()) {
-            attachedImagePath = null
-            onAddSubtask(finalText)
-            onDismiss()
-        }
-    }
-
-    AlertDialog(
-        onDismissRequest = {
-            attachedImagePath?.let { TaskImageStorage.deleteLocalImageFile(context, it) }
-            onDismiss()
-        },
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Nueva Subtarea", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            }
-        },
-        text = {
-            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Para: $cleanParentLabel",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (attachedImagePath != null) {
-                    val file = remember(attachedImagePath) {
-                        TaskImageStorage.resolveImageFile(context, attachedImagePath!!)
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AsyncImage(
-                                model = file,
-                                contentDescription = "Imagen pegada en subtarea",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Imagen pegada lista",
-                                style = MaterialTheme.typography.labelMedium,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            IconButton(
-                                onClick = {
-                                    attachedImagePath?.let { TaskImageStorage.deleteLocalImageFile(context, it) }
-                                    attachedImagePath = null
-                                },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(Icons.Default.Close, contentDescription = "Quitar imagen", modifier = Modifier.size(16.dp))
-                            }
-                        }
-                    }
+    TaskBottomComposerSheet(
+        headerLabel = null,
+        subtaskParentLabel = cleanParentLabel,
+        isSubtaskMode = true,
+        initialPanel = initialPanel,
+        initialDetailsExpanded = initialDetailsExpanded,
+        initialTriggerVoice = initialTriggerVoice,
+        initialTriggerImage = initialTriggerImage,
+        availableProjects = availableProjects,
+        availableContexts = availableContexts,
+        availableMarkdownFiles = availableMarkdownFiles,
+        onCreateMarkdownFile = onCreateMarkdownFile,
+        onDismiss = onDismiss,
+        onCreateTask = { rawText, priority, dueDate, startTime, endTime ->
+            if (onAddCustomSubtask != null) {
+                onAddCustomSubtask(rawText, priority, dueDate, startTime, endTime)
+            } else {
+                val fallbackLine = buildString {
+                    if (!priority.isNullOrBlank()) append("($priority) ")
+                    append(rawText.trim())
+                    if (!dueDate.isNullOrBlank()) append(" due:$dueDate")
+                    if (!startTime.isNullOrBlank()) append(" start:$startTime")
+                    if (!endTime.isNullOrBlank()) append(" end:$endTime")
+                }.trim()
+                if (fallbackLine.isNotEmpty()) {
+                    onAddSubtask(fallbackLine)
                 }
-                OutlinedTextField(
-                    value = subtaskText,
-                    onValueChange = { subtaskText = it },
-                    label = { Text("Descripción de la subtarea") },
-                    placeholder = { Text("Escribe toda la subtarea o pega una imagen…") },
-                    singleLine = false,
-                    minLines = 4,
-                    maxLines = 8,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 112.dp)
-                        .focusRequester(focusRequester)
-                        .contentReceiver(receiveImageListener)
-                        .testTag("add_subtask_textarea")
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            TaskImageIconButton(
-                                isSubtaskMode = true,
-                                initialNote = subtaskText.trim(),
-                                onImageTaskSaved = { title, imagePath ->
-                                    attachedImagePath?.let { TaskImageStorage.deleteLocalImageFile(context, it) }
-                                    attachedImagePath = null
-                                    onAddSubtask("$title image:[$imagePath]")
-                                    onDismiss()
-                                }
-                            )
-                            Text(
-                                text = "Imagen",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            VoiceMicIconButton(
-                                isSubtaskMode = true,
-                                initialNote = subtaskText.trim(),
-                                onAudioTaskRecorded = { title, audioPath ->
-                                    attachedImagePath?.let { TaskImageStorage.deleteLocalImageFile(context, it) }
-                                    attachedImagePath = null
-                                    onAddSubtask("$title audio:[$audioPath]")
-                                    onDismiss()
-                                }
-                            )
-                            Text(
-                                text = "Audio",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(
-                    enabled = subtaskText.isNotBlank() || attachedImagePath != null,
-                    onClick = {
-                        val finalText = buildFinalSubtaskText()
-                        if (finalText.isNotEmpty()) {
-                            onAddSubtask(finalText)
-                            subtaskText = ""
-                            attachedImagePath = null
-                            focusRequester.requestFocus()
-                        }
-                    }
-                ) {
-                    Text("+ Otra")
-                }
-                Button(
-                    enabled = subtaskText.isNotBlank() || attachedImagePath != null,
-                    onClick = submitAndClose
-                ) {
-                    Text("Añadir")
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = {
-                attachedImagePath?.let { TaskImageStorage.deleteLocalImageFile(context, it) }
-                onDismiss()
-            }) {
-                Text("Cancelar")
             }
         }
     )
 }
+

@@ -752,9 +752,10 @@ private fun formatTimelineHeadline(selectedDate: String, todayStr: String): Stri
 
 private fun cleanTimelineTitle(rawText: String): String {
     val titleMatch = Regex("""title:\[(.*?)\]""").find(rawText)?.groupValues?.getOrNull(1)
-    if (!titleMatch.isNullOrBlank()) return titleMatch
-    return rawText
+    val base = if (!titleMatch.isNullOrBlank()) titleMatch else rawText
+    return base
         .replace(Regex("""(?:url|favicon|image|audio):\[.*?\]"""), "")
+        .replace(Regex("""\[[a-zA-Z0-9_\-.]+\.md\]"""), "")
         .replace(Regex("""\b(?:due|start|end|rec|spent):\S+"""), "")
         .replace(Regex("""\+id_[^\s]+"""), "")
         .replace(Regex("""(^|\s)[+@]\S+"""), " ")

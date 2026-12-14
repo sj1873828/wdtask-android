@@ -28,6 +28,7 @@ interface TaskRepository {
     suspend fun fetchMarkdownFiles(): Result<List<String>>
     suspend fun fetchMarkdownContent(filename: String): Result<String>
     suspend fun saveMarkdownContent(filename: String, content: String): Result<Unit>
+    suspend fun deleteMarkdownFile(filename: String): Result<Unit>
     suspend fun uploadAudioFile(audioRef: String): Result<String>
     suspend fun reuploadMissingAudios(): Result<AudioReuploadReport>
     suspend fun uploadImageFile(imageRef: String): Result<String>

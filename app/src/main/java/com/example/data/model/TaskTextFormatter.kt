@@ -52,10 +52,11 @@ object TaskTextFormatter {
         clean = MD_IMAGE_REGEX.replace(clean) { it.groupValues[1].trim() }
         clean = MD_LINK_REGEX.replace(clean) { it.groupValues[1].trim() }
 
-        // Unwrap attached [notes.md] references -> notes.md (without brackets)
+        // Strip attached [notes.md] references from task line text
         task.mdLinks.forEach { md ->
-            clean = clean.replace("[$md]", md)
+            clean = clean.replace("[$md]", "")
         }
+        clean = clean.replace(Regex("""\[[a-zA-Z0-9_\-.]+\.md\]"""), "")
 
         // Strip common inline markdown markers (**bold**, *italic*, __underline__, ~~strike~~, `code`)
         clean = clean

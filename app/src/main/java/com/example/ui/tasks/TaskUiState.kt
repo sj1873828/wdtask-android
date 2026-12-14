@@ -2,8 +2,10 @@ package com.example.ui.tasks
 
 import androidx.compose.runtime.Immutable
 import com.example.data.model.FilterType
+import com.example.data.model.TagMetrics
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskListProfile
+import com.example.data.model.TaskSearchAndSort
 import com.example.stt.TranscriptionPreferences
 import com.example.stt.TranscriptionProgress
 
@@ -27,7 +29,11 @@ data class TaskUiState(
     val expandedParentTaskIds: Set<Long> = emptySet(),
     val collapsedGroupKeys: Set<String> = emptySet(),
     val activeSubtaskParent: TaskItem? = null,
+    val sectionSearchQuery: String = "",
+    val subtaskSearchQuery: String = "",
     val searchQuery: String = "",
+    val searchSelectedProjects: Set<String> = emptySet(),
+    val searchSelectedContexts: Set<String> = emptySet(),
     val searchResults: List<TaskItem> = emptyList(),
     val availableMarkdownFiles: List<String> = emptyList(),
     val isQuickAddVisible: Boolean = false,
@@ -43,6 +49,12 @@ data class TaskUiState(
     val activeTranscriptions: Map<String, TranscriptionProgress> = emptyMap(),
     val transcriptRevision: Int = 0
 ) {
+    val projectMetrics: List<TagMetrics>
+        get() = TaskSearchAndSort.computeProjectMetrics(tasks)
+
+    val contextMetrics: List<TagMetrics>
+        get() = TaskSearchAndSort.computeContextMetrics(tasks)
+
     val projectCounts: Map<String, Int>
         get() {
             val counts = mutableMapOf<String, Int>()

@@ -7,7 +7,6 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -40,7 +39,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckBox
@@ -48,6 +50,7 @@ import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
@@ -70,10 +73,12 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.TextSnippet
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.filled.WbTwilight
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DateRange
 import androidx.compose.material.icons.outlined.LocalOffer
@@ -128,6 +133,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -136,17 +142,22 @@ import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.audio.VoiceAudioStorage
 import com.example.data.model.FilterType
+import com.example.data.model.SortDirection
+import com.example.data.model.TagSortCriterion
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskOrdering
 import com.example.data.model.TaskOrdering.sortedByPriorityAndManualOrder
+import com.example.data.model.TaskSearchAndSort
 import com.example.data.model.TaskTextFormatter
 import com.example.data.model.TodoTxtParser
+import com.example.ui.markdown.OrphanMarkdownCleanupDialog
 import com.example.ui.tasks.components.AddSubtaskDialog
 import com.example.ui.tasks.components.AudioTaskListContent
+import com.example.ui.tasks.components.BottomSubtaskComposerBar
+import com.example.ui.tasks.components.ComposerPanel
 import com.example.ui.tasks.components.EditTaskDialog
 import com.example.ui.tasks.components.ImportUrlDialog
 import com.example.ui.tasks.components.NotificationsDialog
-import com.example.ui.tasks.components.QuickAddBar
 import com.example.ui.tasks.components.QuickNewTaskDialog
 import com.example.ui.tasks.components.RescheduleDialog
 import com.example.ui.tasks.components.SearchDialog
@@ -192,6 +203,10 @@ fun TaskListScreen(
     var taskToEdit by remember { mutableStateOf<TaskItem?>(null) }
     var taskToReschedule by remember { mutableStateOf<TaskItem?>(null) }
     var parentForQuickSubtask by remember { mutableStateOf<TaskItem?>(null) }
+    var subtaskComposerInitialPanel by remember { mutableStateOf(ComposerPanel.NONE) }
+    var subtaskComposerDetailsExpanded by remember { mutableStateOf(false) }
+    var subtaskComposerTriggerVoice by remember { mutableStateOf(false) }
+    var subtaskComposerTriggerImage by remember { mutableStateOf(false) }
     var searchDialogOpen by remember { mutableStateOf(false) }
     var notificationsDialogOpen by remember { mutableStateOf(false) }
     var tagCloudDialogOpen by remember { mutableStateOf(false) }
@@ -199,8 +214,15 @@ fun TaskListScreen(
     var newContextDialogOpen by remember { mutableStateOf(false) }
     var importUrlDialogOpen by remember { mutableStateOf(false) }
     var audioRefToTranscribe by remember { mutableStateOf<String?>(null) }
+    var batchAudioRefsToTranscribe by remember { mutableStateOf<List<String>?>(null) }
     var showSttModelManagerDialog by remember { mutableStateOf(false) }
     var sttModelsRevision by remember { mutableStateOf(0) }
+    var showOrphanMarkdownCleanupDialog by remember { mutableStateOf(false) }
+
+    var drawerTagFilterQuery by remember { mutableStateOf("") }
+    var drawerTagSortCriterion by remember { mutableStateOf(TagSortCriterion.PENDING_TASKS) }
+    var drawerTagSortDirection by remember { mutableStateOf(SortDirection.DESCENDING) }
+    var drawerTagSortMenuOpen by remember { mutableStateOf(false) }
 
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val adaptiveLinkColor = if (isDarkTheme) LinkBlueDark else LinkBlueLight
@@ -506,9 +528,159 @@ fun TaskListScreen(
                         }
                     }
 
+                    // Drawer Filter & Sort bar for Projects and Contexts
+                    item {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = drawerTagFilterQuery,
+                                onValueChange = { drawerTagFilterQuery = it },
+                                placeholder = { Text("Filtrar...", fontSize = 13.sp) },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.Search,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                trailingIcon = {
+                                    if (drawerTagFilterQuery.isNotEmpty()) {
+                                        IconButton(onClick = { drawerTagFilterQuery = "" }) {
+                                            Icon(
+                                                Icons.Default.Close,
+                                                contentDescription = "Limpiar filtro",
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("drawer_tag_filter_input")
+                            )
+
+                            Box {
+                                IconButton(
+                                    onClick = { drawerTagSortMenuOpen = true },
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .testTag("drawer_tag_sort_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Sort,
+                                        contentDescription = "Ordenar proyectos y contextos",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = drawerTagSortMenuOpen,
+                                    onDismissRequest = { drawerTagSortMenuOpen = false }
+                                ) {
+                                    TagSortCriterion.entries.forEach { criterion ->
+                                        val isSel = drawerTagSortCriterion == criterion
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = criterion.label,
+                                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                if (isSel) {
+                                                    Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                                }
+                                            },
+                                            onClick = {
+                                                drawerTagSortCriterion = criterion
+                                                drawerTagSortMenuOpen = false
+                                            }
+                                        )
+                                    }
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text("Mayor a menor") },
+                                        leadingIcon = {
+                                            if (drawerTagSortDirection == SortDirection.DESCENDING) {
+                                                Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                            }
+                                        },
+                                        onClick = {
+                                            drawerTagSortDirection = SortDirection.DESCENDING
+                                            drawerTagSortMenuOpen = false
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Menor a mayor") },
+                                        leadingIcon = {
+                                            if (drawerTagSortDirection == SortDirection.ASCENDING) {
+                                                Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                            }
+                                        },
+                                        onClick = {
+                                            drawerTagSortDirection = SortDirection.ASCENDING
+                                            drawerTagSortMenuOpen = false
+                                        }
+                                    )
+                                }
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    drawerTagSortDirection = if (drawerTagSortDirection == SortDirection.DESCENDING) {
+                                        SortDirection.ASCENDING
+                                    } else {
+                                        SortDirection.DESCENDING
+                                    }
+                                },
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .testTag("drawer_tag_sort_direction_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (drawerTagSortDirection == SortDirection.DESCENDING) {
+                                        Icons.Default.ArrowDownward
+                                    } else {
+                                        Icons.Default.ArrowUpward
+                                    },
+                                    contentDescription = drawerTagSortDirection.label,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "${drawerTagSortCriterion.label} · ${drawerTagSortDirection.label}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+                        )
+                    }
+
+                    val sortedDrawerProjects = TaskSearchAndSort.filterAndSortTagMetrics(
+                        items = uiState.projectMetrics,
+                        query = drawerTagFilterQuery,
+                        criterion = drawerTagSortCriterion,
+                        direction = drawerTagSortDirection
+                    )
+                    val sortedDrawerContexts = TaskSearchAndSort.filterAndSortTagMetrics(
+                        items = uiState.contextMetrics,
+                        query = drawerTagFilterQuery,
+                        criterion = drawerTagSortCriterion,
+                        direction = drawerTagSortDirection
+                    )
+
                     // Projects Section
                     item {
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = "Mis Proyectos",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
@@ -517,16 +689,21 @@ fun TaskListScreen(
                         )
                     }
 
-                    items(uiState.projectCounts.keys.toList().sorted()) { proj ->
-                        val count = uiState.projectCounts[proj] ?: 0
+                    items(sortedDrawerProjects, key = { "drawer_proj_${it.name}" }) { metric ->
+                        val proj = metric.name
                         val tagKey = "+$proj"
                         val isPinned = uiState.pinnedTags.any { it.equals(tagKey, ignoreCase = true) }
                         val isSel = uiState.currentFilter is FilterType.Project && (uiState.currentFilter as FilterType.Project).projectName == proj
+                        val badgeLabel = if (metric.pendingSubtaskCount > 0) {
+                            "${metric.pendingTaskCount} · ${metric.pendingSubtaskCount} sub"
+                        } else {
+                            metric.pendingTaskCount.toString()
+                        }
                         NavigationDrawerItem(
                             label = { Text("#$proj") },
                             badge = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(count.toString(), style = MaterialTheme.typography.labelSmall)
+                                    Text(badgeLabel, style = MaterialTheme.typography.labelSmall)
                                     if (uiState.showPinActions) {
                                         IconButton(
                                             onClick = { viewModel.togglePinTag(tagKey) },
@@ -575,16 +752,21 @@ fun TaskListScreen(
                         )
                     }
 
-                    items(uiState.contextCounts.keys.toList().sorted()) { ctx ->
-                        val count = uiState.contextCounts[ctx] ?: 0
+                    items(sortedDrawerContexts, key = { "drawer_ctx_${it.name}" }) { metric ->
+                        val ctx = metric.name
                         val tagKey = "@$ctx"
                         val isPinned = uiState.pinnedTags.any { it.equals(tagKey, ignoreCase = true) }
                         val isSel = uiState.currentFilter is FilterType.Context && (uiState.currentFilter as FilterType.Context).contextName == ctx
+                        val badgeLabel = if (metric.pendingSubtaskCount > 0) {
+                            "${metric.pendingTaskCount} · ${metric.pendingSubtaskCount} sub"
+                        } else {
+                            metric.pendingTaskCount.toString()
+                        }
                         NavigationDrawerItem(
                             label = { Text("@$ctx") },
                             badge = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(count.toString(), style = MaterialTheme.typography.labelSmall)
+                                    Text(badgeLabel, style = MaterialTheme.typography.labelSmall)
                                     if (uiState.showPinActions) {
                                         IconButton(
                                             onClick = { viewModel.togglePinTag(tagKey) },
@@ -837,6 +1019,43 @@ fun TaskListScreen(
                                     }
                                 }
                             )
+                            DropdownMenuItem(
+                                text = { Text("Transcribir audios sin transcripción") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.TextSnippet,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                onClick = {
+                                    optionsMenuExpanded = false
+                                    val pendingRefs = viewModel.getUntranscribedAudioRefs()
+                                    if (pendingRefs.isEmpty()) {
+                                        Toast.makeText(
+                                            context,
+                                            "Todos los audios ya tienen transcripción",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    } else {
+                                        batchAudioRefsToTranscribe = pendingRefs
+                                    }
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Limpiar markdowns huérfanos") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CleaningServices,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                onClick = {
+                                    optionsMenuExpanded = false
+                                    showOrphanMarkdownCleanupDialog = true
+                                }
+                            )
                             HorizontalDivider()
                             Row(
                                 modifier = Modifier
@@ -893,21 +1112,26 @@ fun TaskListScreen(
                 )
             }
         ) { paddingValues ->
+            val activeParent = uiState.activeSubtaskParent
             Column(
                 modifier = modifier
                     .fillMaxSize()
                     .padding(paddingValues)
-                    .padding(horizontal = 16.dp)
             ) {
-                // View Header
-                val filteredTasks = remember(uiState) { getFilteredTasks(uiState) }
-                val audioEntries = remember(uiState.tasks, uiState.currentFilter) {
-                    if (uiState.currentFilter == FilterType.Audios) buildAudioTaskEntries(uiState.tasks) else emptyList()
-                }
-                val activeParent = uiState.activeSubtaskParent
-                val isWeeklyFilter = uiState.currentFilter == FilterType.Today ||
-                    uiState.currentFilter == FilterType.Yesterday ||
-                    uiState.currentFilter == FilterType.Past7Days
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                ) {
+                    // View Header
+                    val filteredTasks = remember(uiState) { getFilteredTasks(uiState) }
+                    val audioEntries = remember(uiState.tasks, uiState.currentFilter) {
+                        if (uiState.currentFilter == FilterType.Audios) buildAudioTaskEntries(uiState.tasks) else emptyList()
+                    }
+                    val isWeeklyFilter = uiState.currentFilter == FilterType.Today ||
+                        uiState.currentFilter == FilterType.Yesterday ||
+                        uiState.currentFilter == FilterType.Past7Days
 
                 if (activeParent == null) {
                     val headerTitle = remember(uiState.currentFilter, uiState.selectedWeekDate) {
@@ -987,6 +1211,34 @@ fun TaskListScreen(
                         }
                     }
 
+                    if (uiState.currentFilter is FilterType.Project || uiState.currentFilter is FilterType.Context) {
+                        val isProjectSection = uiState.currentFilter is FilterType.Project
+                        OutlinedTextField(
+                            value = uiState.sectionSearchQuery,
+                            onValueChange = { viewModel.updateSectionSearchQuery(it) },
+                            placeholder = {
+                                Text(
+                                    if (isProjectSection) "Buscar tareas en este proyecto..."
+                                    else "Buscar tareas en este contexto..."
+                                )
+                            },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (uiState.sectionSearchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { viewModel.updateSectionSearchQuery("") }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Limpiar búsqueda")
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 10.dp)
+                                .testTag("section_search_input")
+                        )
+                    }
+
                     if (uiState.currentFilter == FilterType.Done) {
                         Row(
                             modifier = Modifier
@@ -1017,24 +1269,10 @@ fun TaskListScreen(
                             onSelectDate = { viewModel.selectWeekDate(it) }
                         )
                     }
-
-                    // Quick Add Input
-                    AnimatedVisibility(visible = uiState.isQuickAddVisible) {
-                        QuickAddBar(
-                            isSubtaskMode = false,
-                            allProjects = uiState.projectCounts.keys.toList(),
-                            allContexts = uiState.contextCounts.keys.toList(),
-                            onSubmit = { viewModel.submitQuickTask(it) },
-                            onAudioTaskRecorded = { title, audioPath ->
-                                viewModel.submitQuickTask("$title audio:[$audioPath]")
-                            },
-                            onImageTaskAdded = { title, imagePath ->
-                                viewModel.submitQuickTask("$title image:[$imagePath]")
-                            },
-                            modifier = Modifier.padding(bottom = 12.dp)
-                        )
-                    }
                 } else {
+                    val allSubtasksForParent = remember(activeParent, uiState.tasks) {
+                        viewModel.getSubtasksForTask(activeParent, uiState.tasks)
+                    }
                     // Maximized Parent Task Detail Card & Quick Subtask Entry
                     Spacer(modifier = Modifier.height(8.dp))
                     Surface(
@@ -1059,7 +1297,7 @@ fun TaskListScreen(
                             Spacer(modifier = Modifier.height(4.dp))
                             TaskItemRow(
                                 task = activeParent,
-                                subtasks = filteredTasks,
+                                subtasks = allSubtasksForParent,
                                 isMaximizedHeader = true,
                                 isExpanded = true,
                                 isTracking = uiState.activeTimeTrackingTaskId == activeParent.id,
@@ -1071,7 +1309,13 @@ fun TaskListScreen(
                                 onToggleComplete = { viewModel.toggleTaskCompleted(activeParent) },
                                 onToggleExpand = {},
                                 onOpenSubtaskFocus = {},
-                                onQuickAddSubtask = { parentForQuickSubtask = activeParent },
+                                onQuickAddSubtask = {
+                                    subtaskComposerInitialPanel = ComposerPanel.NONE
+                                    subtaskComposerDetailsExpanded = false
+                                    subtaskComposerTriggerVoice = false
+                                    subtaskComposerTriggerImage = false
+                                    parentForQuickSubtask = activeParent
+                                },
                                 onCopyTask = {
                                     copyPlainTextToClipboard(
                                         context,
@@ -1091,28 +1335,33 @@ fun TaskListScreen(
                                 transcriptRevision = uiState.transcriptRevision,
                                 onTranscribeAudio = { audioRefToTranscribe = it }
                             )
+                            if (allSubtasksForParent.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = uiState.subtaskSearchQuery,
+                                    onValueChange = { viewModel.updateSubtaskSearchQuery(it) },
+                                    placeholder = { Text("Buscar subtareas...") },
+                                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                    trailingIcon = {
+                                        if (uiState.subtaskSearchQuery.isNotEmpty()) {
+                                            IconButton(onClick = { viewModel.updateSubtaskSearchQuery("") }) {
+                                                Icon(Icons.Default.Close, contentDescription = "Limpiar búsqueda de subtareas")
+                                            }
+                                        }
+                                    },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("subtask_search_input")
+                                )
+                            }
                         }
                     }
 
-                    // Always-visible quick subtask input when maximized
-                    QuickAddBar(
-                        isSubtaskMode = true,
-                        allProjects = uiState.projectCounts.keys.toList(),
-                        allContexts = uiState.contextCounts.keys.toList(),
-                        onSubmit = { viewModel.submitQuickTask(it) },
-                        onAudioTaskRecorded = { title, audioPath ->
-                            viewModel.submitQuickTask("$title audio:[$audioPath]")
-                        },
-                        onImageTaskAdded = { title, imagePath ->
-                            viewModel.submitQuickTask("$title image:[$imagePath]")
-                        },
-                        modifier = Modifier.padding(bottom = 12.dp),
-                        autoFocus = true
-                    )
-
-                    val completedSubs = filteredTasks.count { it.isCompleted }
-                    val subtaskAudioPaths = remember(filteredTasks) {
-                        filteredTasks.mapNotNull { extractTaskMedia(it.text).audioPath }
+                    val completedAllSubs = allSubtasksForParent.count { it.isCompleted }
+                    val subtaskAudioPaths = remember(allSubtasksForParent) {
+                        allSubtasksForParent.mapNotNull { extractTaskMedia(it.text).audioPath }
                     }
                     var isMergingMaximizedAudios by remember { mutableStateOf(false) }
 
@@ -1123,8 +1372,13 @@ fun TaskListScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val subtasksHeaderLabel = if (uiState.subtaskSearchQuery.isNotBlank()) {
+                            "Subtareas (${filteredTasks.size} de ${allSubtasksForParent.size})"
+                        } else {
+                            "Subtareas (${allSubtasksForParent.size})"
+                        }
                         Text(
-                            text = "Subtareas (${filteredTasks.size})",
+                            text = subtasksHeaderLabel,
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                         )
                         Row(
@@ -1176,26 +1430,34 @@ fun TaskListScreen(
                                     }
                                 }
                             }
-                            if (filteredTasks.isNotEmpty()) {
+                            if (allSubtasksForParent.isNotEmpty()) {
                                 Text(
-                                    text = "$completedSubs/${filteredTasks.size} completadas",
+                                    text = "$completedAllSubs/${allSubtasksForParent.size} completadas",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
                     }
-                    if (filteredTasks.isNotEmpty()) {
+                    if (allSubtasksForParent.isNotEmpty()) {
                         LinearProgressIndicator(
-                            progress = { completedSubs.toFloat() / filteredTasks.size.toFloat() },
+                            progress = { completedAllSubs.toFloat() / allSubtasksForParent.size.toFloat() },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = 8.dp)
                                 .clip(RoundedCornerShape(4.dp))
                         )
+                        if (filteredTasks.isEmpty() && uiState.subtaskSearchQuery.isNotBlank()) {
+                            Text(
+                                text = "No hay subtareas que coincidan con \"${uiState.subtaskSearchQuery}\"",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 12.dp)
+                            )
+                        }
                     } else {
                         Text(
-                            text = "Sin subtareas aún. Escribe arriba y pulsa Añadir para crear una.",
+                            text = "Sin subtareas aún. Toca Nueva subtarea abajo o + para crear una.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(vertical = 12.dp)
@@ -1214,6 +1476,7 @@ fun TaskListScreen(
                         activeTranscriptions = uiState.activeTranscriptions,
                         transcriptRevision = uiState.transcriptRevision,
                         onTranscribeAudio = { audioRefToTranscribe = it },
+                        onTranscribeUntranscribed = { refs -> batchAudioRefsToTranscribe = refs },
                         modifier = Modifier.weight(1f)
                     )
                 } else {
@@ -1414,7 +1677,13 @@ fun TaskListScreen(
                                         onToggleComplete = { viewModel.toggleTaskCompleted(task) },
                                         onToggleExpand = { viewModel.toggleSubtasksExpanded(task.id) },
                                         onOpenSubtaskFocus = { viewModel.openSubtaskFocus(task) },
-                                        onQuickAddSubtask = { parentForQuickSubtask = task },
+                                        onQuickAddSubtask = {
+                                            subtaskComposerInitialPanel = ComposerPanel.NONE
+                                            subtaskComposerDetailsExpanded = false
+                                            subtaskComposerTriggerVoice = false
+                                            subtaskComposerTriggerImage = false
+                                            parentForQuickSubtask = task
+                                        },
                                         onCopyTask = {
                                             copyPlainTextToClipboard(
                                                 context,
@@ -1576,6 +1845,19 @@ fun TaskListScreen(
                         }
                     }
                 }
+                }
+
+                if (activeParent != null) {
+                    BottomSubtaskComposerBar(
+                        onOpenComposer = { panel, details, voice, image ->
+                            subtaskComposerInitialPanel = panel
+                            subtaskComposerDetailsExpanded = details
+                            subtaskComposerTriggerVoice = voice
+                            subtaskComposerTriggerImage = image
+                            parentForQuickSubtask = activeParent
+                        }
+                    )
+                }
             }
         }
     }
@@ -1646,8 +1928,32 @@ fun TaskListScreen(
     parentForQuickSubtask?.let { parent ->
         AddSubtaskDialog(
             parentTask = parent,
-            onDismiss = { parentForQuickSubtask = null },
-            onAddSubtask = { subText -> viewModel.addSubtaskToParent(parent, subText) }
+            availableProjects = uiState.projectCounts.keys.toList(),
+            availableContexts = uiState.contextCounts.keys.toList(),
+            availableMarkdownFiles = uiState.availableMarkdownFiles,
+            onCreateMarkdownFile = { name, onCreated -> viewModel.createMarkdownFile(name, onCreated) },
+            initialPanel = subtaskComposerInitialPanel,
+            initialDetailsExpanded = subtaskComposerDetailsExpanded,
+            initialTriggerVoice = subtaskComposerTriggerVoice,
+            initialTriggerImage = subtaskComposerTriggerImage,
+            onDismiss = {
+                parentForQuickSubtask = null
+                subtaskComposerInitialPanel = ComposerPanel.NONE
+                subtaskComposerDetailsExpanded = false
+                subtaskComposerTriggerVoice = false
+                subtaskComposerTriggerImage = false
+            },
+            onAddSubtask = { subText -> viewModel.addSubtaskToParent(parent, subText) },
+            onAddCustomSubtask = { rawText, priority, dueDate, startTime, endTime ->
+                viewModel.addCustomSubtask(
+                    parent = parent,
+                    rawText = rawText,
+                    priority = priority,
+                    dueDate = dueDate,
+                    startTime = startTime,
+                    endTime = endTime
+                )
+            }
         )
     }
 
@@ -1655,8 +1961,16 @@ fun TaskListScreen(
         SearchDialog(
             query = uiState.searchQuery,
             results = uiState.searchResults,
-            onQueryChange = { viewModel.performSearch(it) },
-            onSelectTask = { taskToEdit = it },
+            projectMetrics = uiState.projectMetrics,
+            contextMetrics = uiState.contextMetrics,
+            selectedProjects = uiState.searchSelectedProjects,
+            selectedContexts = uiState.searchSelectedContexts,
+            onQueryChange = { viewModel.performSearch(query = it) },
+            onToggleProjectFilter = { viewModel.toggleSearchProjectFilter(it) },
+            onToggleContextFilter = { viewModel.toggleSearchContextFilter(it) },
+            onClearFilters = { viewModel.clearSearchFilters() },
+            onSelectTask = { viewModel.navigateToLinkedTask(it) },
+            onEditTask = { taskToEdit = it },
             onDismiss = { searchDialogOpen = false }
         )
     }
@@ -1664,15 +1978,15 @@ fun TaskListScreen(
     if (notificationsDialogOpen) {
         NotificationsDialog(
             notifications = uiState.todayNotifications,
-            onSelectTask = { taskToEdit = it },
+            onSelectTask = { viewModel.navigateToLinkedTask(it) },
             onDismiss = { notificationsDialogOpen = false }
         )
     }
 
     if (tagCloudDialogOpen) {
         TagCloudDialog(
-            projects = uiState.projectCounts,
-            contexts = uiState.contextCounts,
+            projectMetrics = uiState.projectMetrics,
+            contextMetrics = uiState.contextMetrics,
             pinnedTags = uiState.pinnedTags,
             showPinActions = uiState.showPinActions,
             onTogglePinTag = { viewModel.togglePinTag(it) },
@@ -1765,6 +2079,25 @@ fun TaskListScreen(
         )
     }
 
+    batchAudioRefsToTranscribe?.let { targetRefs ->
+        val localModels = remember(sttModelsRevision) { viewModel.getLocalSttModels() }
+        TranscriptionDialog(
+            audioRef = targetRefs.firstOrNull().orEmpty(),
+            batchAudioCount = targetRefs.size,
+            localModels = localModels,
+            initialPreferences = uiState.transcriptionPreferences,
+            onOpenModelManager = { showSttModelManagerDialog = true },
+            onStartTranscription = { model, updatedPrefs ->
+                viewModel.startBatchAudioTranscription(
+                    audioRefs = targetRefs,
+                    model = model,
+                    preferences = updatedPrefs
+                )
+            },
+            onDismiss = { batchAudioRefsToTranscribe = null }
+        )
+    }
+
     if (showSttModelManagerDialog) {
         SttModelManagerDialog(
             sttModelManager = viewModel.getSttModelManager(),
@@ -1780,6 +2113,14 @@ fun TaskListScreen(
                 sttModelsRevision++
                 showSttModelManagerDialog = false
             }
+        )
+    }
+
+    if (showOrphanMarkdownCleanupDialog) {
+        OrphanMarkdownCleanupDialog(
+            onFindOrphans = { viewModel.findOrphanMarkdownFiles() },
+            onDeleteOrphans = { orphans -> viewModel.deleteOrphanMarkdownFiles(orphans) },
+            onDismiss = { showOrphanMarkdownCleanupDialog = false }
         )
     }
 }
@@ -2097,13 +2438,19 @@ private fun getFilteredTasks(state: TaskUiState): List<TaskItem> {
         val parent = state.activeSubtaskParent
         val parentProjects = parent.projects
         val parentContexts = parent.contexts
-        return state.tasks.filter { sub ->
+        val allSubtasks = state.tasks.filter { sub ->
             if (!sub.isSubtask || sub.parentKey == null) return@filter false
             val pKey = sub.parentKey
             if (pKey.startsWith("+")) parentProjects.contains(pKey.substring(1))
             else if (pKey.startsWith("@")) parentContexts.contains(pKey.substring(1))
             else false
         }.sortedByPriorityAndManualOrder()
+        return TaskSearchAndSort.filterTasksByQuery(
+            tasks = allSubtasks,
+            allTasks = state.tasks,
+            query = state.subtaskSearchQuery,
+            includeSubtasks = false
+        )
     }
 
     val todayStr = TodoTxtParser.getTodayString()
@@ -2147,8 +2494,24 @@ private fun getFilteredTasks(state: TaskUiState): List<TaskItem> {
         FilterType.Week -> list.filter { !it.isCompleted && ((it.dueDate != null && it.dueDate >= todayStr && it.dueDate <= next7Str) || (it.creationDate != null && it.creationDate >= todayStr && it.creationDate <= next7Str)) }
         FilterType.High -> list.filter { !it.isCompleted && it.priority in listOf("A", "B", "C") }
         FilterType.NoProjectTag -> list.filter { !it.isCompleted && it.projects.isEmpty() && it.contexts.isEmpty() }
-        is FilterType.Project -> list.filter { !it.isCompleted && it.projects.contains(f.projectName) }
-        is FilterType.Context -> list.filter { !it.isCompleted && it.contexts.contains(f.contextName) }
+        is FilterType.Project -> {
+            val projectTasks = list.filter { !it.isCompleted && it.projects.contains(f.projectName) }
+            TaskSearchAndSort.filterTasksByQuery(
+                tasks = projectTasks,
+                allTasks = state.tasks,
+                query = state.sectionSearchQuery,
+                includeSubtasks = true
+            )
+        }
+        is FilterType.Context -> {
+            val contextTasks = list.filter { !it.isCompleted && it.contexts.contains(f.contextName) }
+            TaskSearchAndSort.filterTasksByQuery(
+                tasks = contextTasks,
+                allTasks = state.tasks,
+                query = state.sectionSearchQuery,
+                includeSubtasks = true
+            )
+        }
     }
     return filtered.sortedByPriorityAndManualOrder()
 }
